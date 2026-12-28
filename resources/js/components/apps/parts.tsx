@@ -64,11 +64,13 @@ export function useFollowInstalls(installs: AppInstall[], prop: string) {
     }, [active, start, stop]);
 }
 
-export function MachineName({ machine }: { machine: Machine }) {
+export function MachineName({ machine, linked = false }: { machine: Machine; linked?: boolean }) {
+    const href = linked && machine.server ? `/servers/${machine.server}` : null;
+
     return machine.local ? (
-        <OwnMachine name={machine.name} look={machine} />
+        <OwnMachine name={machine.name} look={machine} href={href} />
     ) : (
-        <EntityName name={machine.name} look={machine} fallback="servers" />
+        <EntityName name={machine.name} look={machine} fallback="servers" href={href} />
     );
 }
 

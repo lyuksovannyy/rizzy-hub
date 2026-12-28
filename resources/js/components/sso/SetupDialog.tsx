@@ -5,6 +5,7 @@ import DialogActions from '@/components/network/DialogActions';
 import HostnameField from '@/components/network/HostnameField';
 import { useHostnames } from '@/components/network/useHostnames';
 import AdminFields from '@/components/sso/AdminFields';
+import RefusedMachines from '@/components/sso/RefusedMachines';
 import Dialog from '@/components/ui/Dialog';
 import { BrandIcon } from '@/components/ui/Icon';
 import SelectField from '@/components/ui/SelectField';
@@ -55,9 +56,8 @@ function SetupForm({
     admin: AdminDefaults;
     onClose: () => void;
 }) {
-    const [server, setServer] = useState(hosts.find((host) => !host.reason)?.key ?? '');
+    const [server, setServer] = useState(hosts.find((host) => !host.problem)?.key ?? '');
     const [hostname, setHostname] = useState('');
-    const refused = hosts.filter((host) => host.reason);
     const { options, failed } = useHostnames(server || null, null, { open: hasProxy });
 
     return (
@@ -74,17 +74,9 @@ function SetupForm({
                                 onChange={(event) => setServer(event.target.value)}
                                 options={hosts.map((host) => ({
                                     value: host.key,
-                                    label: host.reason ? `${host.name} (not possible)` : host.name,
-                                    disabled: !!host.reason,
+                                    label: host.problem ? `${host.name} (not possible)` : host.name,
+                                    disabled: !!host.problem,
                                 }))}
-                                hint={
-                                    refused.length > 0 &&
-                                    refused.map((host) => (
-                                        <span key={host.key} className="mt-1 block wrap-anywhere">
-                                            {host.reason}
-                                        </span>
-                                    ))
-                                }
                                 error={errors.server}
                             />
                             {hasProxy && (
@@ -106,6 +98,7 @@ function SetupForm({
                                 ? 'Everyone who signs in is sent to this address, and the hub itself signs in over https only. A domain gives it both.'
                                 : 'The hub itself signs in over https only. Add a proxy and give Authentik a domain later, and it can.'}
                         </p>
+                        <RefusedMachines hosts={hosts} />
                     </fieldset>
 
                     <AdminFields admin={admin} errors={errors} />

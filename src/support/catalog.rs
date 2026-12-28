@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hub_ops::garage;
-use hub_ops::setup::{CheckStatus, OLD_NETWORKS_STAY};
+use hub_ops::setup::{Check, CheckStatus, OLD_NETWORKS_STAY};
 use laravel::model::update;
 use laravel::str::random;
 use serde::Serialize;
@@ -370,49 +370,86 @@ pub async fn take_turn() -> laravel::Result<()> {
 /// Why `app` can't go on a machine, whatever runs elsewhere. `None` is the hub's own machine
 /// before it was added as a server.
 pub fn unfit(app: &App, server: Option<&Server>) -> Option<String> {
+    problem_with(app, server).map(|problem| problem.told(app, server.map(|server| server.name.as_str())))
+}
+
+/// The same for a page that names the machine itself: machines with one problem get the same words.
+pub fn unfit_there(app: &App, server: Option<&Server>) -> Option<String> {
+    problem_with(app, server).map(|problem| problem.told(app, None))
+}
+
+enum Unfit {
+    Unreachable,
+    Engine(String),
+    Names(Check),
+    NoWireGuard,
+    Other(String),
+}
+
+impl Unfit {
+    /// In words that begin with the machine's name, if one is given.
+    fn told(self, app: &App, machine: Option<&str>) -> String {
+        let it = |named: &str, unnamed: &str| match machine {
+            Some(name) => format!("{name} {named}"),
+            None => unnamed.to_owned(),
+        };
+        match self {
+            Self::Unreachable => {
+                it("was unreachable", "Unreachable") + " when last checked. Check it again on its server page."
+            }
+            Self::Engine(problem) => {
+                it("failed", "Failed")
+                    + &format!(" its last check: {problem}. Fix that and check it again on its server page.")
+            }
+            Self::Names(check) => format!(
+                "{} is several containers, and {}{}. {} Then check it again on its server page.",
+                app.name,
+                machine.map(|name| format!("on {name} ")).unwrap_or_default(),
+                check.detail,
+                check.hint.unwrap_or_default().trim_end_matches(OLD_NETWORKS_STAY)
+            ),
+            Self::NoWireGuard => {
+                it("isn't", "Not") + " in the WireGuard network yet. Connect it on its server page first."
+            }
+            Self::Other(reason) => reason,
+        }
+    }
+}
+
+fn problem_with(app: &App, server: Option<&Server>) -> Option<Unfit> {
     let Some(server) = server else {
-        return (app.topology == Topology::PerServer)
-            .then(|| "Add this machine on the Servers page and connect it to WireGuard first.".to_owned());
+        return (app.topology == Topology::PerServer).then(|| {
+            Unfit::Other("Add this machine on the Servers page and connect it to WireGuard first.".to_owned())
+        });
     };
     // The hub reaches its own machine without SSH, and there an app can listen on every interface...
     if server.local && app.topology != Topology::PerServer {
-        return names_problem(app, server);
+        return names_problem(app, server).map(Unfit::Names);
     }
     if server.status == "unreachable" && !server.local {
-        return Some(format!(
-            "{} was unreachable when last checked. Check it again on its server page.",
-            server.name
-        ));
+        return Some(Unfit::Unreachable);
     }
 
     if app.key == GARAGE.key {
         if let Some(refusal) = server.podman_only(app.name) {
-            return Some(refusal);
+            return Some(Unfit::Other(refusal));
         }
         if server.status == "new" {
-            return Some(format!(
+            return Some(Unfit::Other(format!(
                 "{} isn't set up yet. Finish that on its server page first.",
                 server.name
-            ));
+            )));
         }
     }
 
     if let Some(problem) = engine_problem(server) {
-        return Some(format!(
-            "{} failed its last check: {problem}. Fix that and check it again on its server page.",
-            server.name
-        ));
+        return Some(Unfit::Engine(problem));
     }
-    if let Some(problem) = names_problem(app, server) {
-        return Some(problem);
+    if let Some(check) = names_problem(app, server) {
+        return Some(Unfit::Names(check));
     }
 
-    server.wireguard_ip().is_none().then(|| {
-        format!(
-            "{} isn't in the WireGuard network yet. Connect it on its server page first.",
-            server.name
-        )
-    })
+    server.wireguard_ip().is_none().then_some(Unfit::NoWireGuard)
 }
 
 /// What the last check found wrong that no container starts without.
@@ -432,24 +469,22 @@ fn engine_problem(server: &Server) -> Option<String> {
         .map(|check| check.detail)
 }
 
-/// Why an app of several containers can't work on a machine, whose last check found that containers
+/// Why an app of several containers can't work on a machine: its last check found that containers
 /// don't find each other by name there.
-fn names_problem(app: &App, server: &Server) -> Option<String> {
-    if hub_ops::compose::images_by_service(app.compose).len() < 2 {
+fn names_problem(app: &App, server: &Server) -> Option<Check> {
+    if !has_several_containers(app) {
         return None;
     }
-    let checks = server.preflight_report()?.checks;
-    let check = checks
-        .into_iter()
-        .find(|check| check.key == "names" && check.status != CheckStatus::Ok)?;
 
-    Some(format!(
-        "{} is several containers, and on {} {}. {} Then check it again on its server page.",
-        app.name,
-        server.name,
-        check.detail,
-        check.hint.unwrap_or_default().trim_end_matches(OLD_NETWORKS_STAY)
-    ))
+    server
+        .preflight_report()?
+        .checks
+        .into_iter()
+        .find(|check| check.key == "names" && check.status != CheckStatus::Ok)
+}
+
+fn has_several_containers(app: &App) -> bool {
+    hub_ops::compose::images_by_service(app.compose).len() > 1
 }
 
 /// Where an installed app is reached: the address its ports bind to, the ports it got, and

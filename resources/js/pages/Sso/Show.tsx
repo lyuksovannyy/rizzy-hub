@@ -4,6 +4,7 @@ import { useState } from 'react';
 import ConnectionList from '@/components/sso/ConnectionList';
 import { isMoving, isWireable, whoGetsIn } from '@/components/sso/connections';
 import Outposts from '@/components/sso/Outposts';
+import RefusedMachines from '@/components/sso/RefusedMachines';
 import SetupCard, { isSettingUp } from '@/components/sso/SetupCard';
 import SetupDialog from '@/components/sso/SetupDialog';
 import Button from '@/components/ui/Button';
@@ -47,7 +48,7 @@ export default function SsoShow({
     const ready = providers.find((provider) => provider.setup.state === 'ready');
     const moving = connections.filter(isMoving);
     const wireable = connections.filter(isWireable);
-    const noPlace = hosts.every((host) => host.reason);
+    const noPlace = hosts.every((host) => host.problem);
 
     const wireAll = () =>
         router.post(
@@ -81,12 +82,11 @@ export default function SsoShow({
                                 ? 'No machine can run Authentik right now.'
                                 : 'Set it up once, and everything in the list below signs in through it, without a secret to copy.'}
                         </p>
-                        {noPlace &&
-                            hosts.map((host) => (
-                                <p key={host.key} className="mt-2 wrap-anywhere">
-                                    {host.reason}
-                                </p>
-                            ))}
+                        {noPlace && (
+                            <div className="mt-4">
+                                <RefusedMachines hosts={hosts} linked />
+                            </div>
+                        )}
                         {!noPlace && (
                             <Button
                                 id="set-up-authentik"

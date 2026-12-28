@@ -10,8 +10,8 @@ export const THIS_MACHINE = 'This machine';
 export const machineName = (server: Machine) => server?.name ?? THIS_MACHINE;
 
 /** The hub's own machine, by the name it got once it was added as a server. */
-export function OwnMachine({ name, look }: { name?: string; look?: Look | null }) {
-    const own = <EntityName name={name ?? THIS_MACHINE} look={look} fallback="servers" />;
+export function OwnMachine({ name, look, href }: { name?: string; look?: Look | null; href?: string | null }) {
+    const own = <EntityName name={name ?? THIS_MACHINE} look={look} fallback="servers" href={href} />;
 
     return name && name !== THIS_MACHINE ? (
         <span className="inline-flex max-w-full flex-wrap gap-x-1.5">

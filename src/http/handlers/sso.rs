@@ -5,11 +5,12 @@ use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use laravel::task;
 use laravel::validation::invalid;
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::config::hub::Hub;
 use crate::http::handlers::app_installs::{self, NewInstall};
-use crate::http::handlers::outposts;
+use crate::http::handlers::{apps, outposts};
 use crate::models::{PendingAdmin, Project, Proxy, Server, Service, ServiceDomain, SetupState, SsoProvider, User};
 use crate::support::{authentik, authentik_setup, catalog, deploys, looks, sso_wiring};
 
@@ -47,6 +48,15 @@ pub struct AdminAccount {
     pub password: String,
 }
 
+/// A machine Authentik could go on.
+#[derive(Serialize)]
+struct Place {
+    #[serde(flatten)]
+    machine: apps::Machine,
+    /// Why it can't, in words that fit every machine with the same problem.
+    problem: Option<String>,
+}
+
 /// Single sign-on: the Authentik everything signs in through, and how each connection to it stands.
 pub async fn show(hub: Section<Hub>, Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
     let mut providers = Vec::new();
@@ -69,16 +79,16 @@ pub async fn show(hub: Section<Hub>, Authenticated(user): Authenticated<User>) -
     }
 
     let app = catalog::find("authentik").expect("Authentik is in the catalog");
-    let this_machine = Server::this_machine().await?;
-    let mut hosts = vec![json!({
-        "key": "local",
-        "name": this_machine.as_ref().map_or("This machine", |server| server.name.as_str()),
-        "reason": catalog::unfit(app, this_machine.as_ref()),
-    })];
-    for server in Server::placeable().await? {
-        let reason = catalog::unfit(app, Some(&server));
-        hosts.push(json!({ "key": server.uuid, "name": server.name, "reason": reason }));
-    }
+    let mut servers = vec![Server::this_machine().await?];
+    servers.extend(Server::placeable().await?.into_iter().map(Some));
+    let hosts: Vec<Place> = servers
+        .iter()
+        .map(Option::as_ref)
+        .map(|server| Place {
+            machine: apps::machine(server),
+            problem: catalog::unfit_there(app, server),
+        })
+        .collect();
     let mut proxies = Vec::new();
     for proxy in Proxy::query().order_by(Proxy::id.asc()).get().await? {
         let server = Server::find_or_fail(proxy.server_id).await?;

@@ -974,6 +974,27 @@ async fn an_app_of_several_containers_needs_a_server_where_they_find_each_other(
         .assert_invalid_messages(&[("server", why("Grafana").as_str())]);
     app.assert_database_count("services", 0).await;
 
+    // Single sign-on names the machines itself, and those with one problem share its words.
+    server("nas", None).await?;
+    let mut twin = server("twin", Some("10.213.7.4")).await?;
+    checked(&mut twin, "warn").await?;
+    let page = app.get("/sso").with_cookies_from(&session).await;
+    let page = json!(page.assert_inertia().page());
+    let problem = |name: &str| {
+        let hosts = page["props"]["hosts"].as_array().unwrap();
+        hosts.iter().find(|host| host["name"] == name).unwrap()["problem"].clone()
+    };
+    assert_eq!(
+        problem("vps"),
+        "Authentik is several containers, and containers can't find each other by name: dnsname is not installed. \
+         Install dnsname. Then check it again on its server page."
+    );
+    assert_eq!(problem("twin"), problem("vps"));
+    assert_eq!(
+        problem("nas"),
+        "Not in the WireGuard network yet. Connect it on its server page first."
+    );
+
     // The hub's own machine is no other.
     update!(vps { local: true }).await?;
     assert_eq!(reasons().await["authentik"], Some(why("Authentik")));

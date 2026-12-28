@@ -1,5 +1,6 @@
 /** The Single sign-on page, as `src/http/handlers/sso.rs` and `src/support/sso_wiring.rs` send it. */
 
+import type { Machine as AppMachine } from '@/types/apps';
 import type { Machine } from '@/types/inventories';
 import type { Look } from '@/types/look';
 
@@ -59,11 +60,9 @@ export interface Connection extends Look {
     wiring: string | null;
 }
 
-export interface SetupHost {
-    key: string;
-    name: string;
-    /** Why Authentik can't go here. */
-    reason: string | null;
+export interface SetupHost extends AppMachine {
+    /** Why Authentik can't go here, in the same words for every machine with that problem. */
+    problem: string | null;
 }
 
 export interface ProxyOption {
