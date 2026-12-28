@@ -581,7 +581,8 @@ pub async fn resume(hub: &Hub) -> laravel::Result<()> {
                         .filter_map(|line| line.subject)
                         .collect();
                     if let Some(run) = Run::claim(&ready, subjects, false).await? {
-                        run.work(hub).await?;
+                        // Boxed, as in `wire`.
+                        Box::pin(run.work(hub)).await?;
                     }
                     continue;
                 }
@@ -606,7 +607,7 @@ pub async fn resume(hub: &Hub) -> laravel::Result<()> {
             && let Ok(ready) = authentik_setup::ready(&authentik).await?
             && let Some(run) = begin_due(&ready).await?
         {
-            run.work(hub).await?;
+            Box::pin(run.work(hub)).await?;
         }
     }
 
