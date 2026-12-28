@@ -801,15 +801,27 @@ async fn the_update_waits_for_the_backup_of_the_night(app: Application) -> larav
     night.job().await?;
     assert_eq!(night.shelf.questions(), 0, "it is due now");
 
-    let backup = create!(Backup {
-        service: &service,
-        trigger: "schedule",
-        status: "failed",
-        prefix: "rizzy-hub/wiki/1",
-        finished_at: laravel::now(),
-    })
-    .await?;
-    assert_eq!(backup.status, "failed", "it was tried, and tomorrow is another night");
+    let tonight = async |status: &str| {
+        create!(Backup {
+            service: &service,
+            trigger: "schedule",
+            status,
+            prefix: format!("rizzy-hub/wiki/{status}"),
+            finished_at: laravel::now(),
+        })
+        .await
+    };
+    tonight("failed").await?;
+    for _ in 0..2 {
+        app.travel(15.minutes());
+        assert!(night.works().await?.is_none(), "nothing would bring back its data");
+    }
+    let (state, detail) = night.state("web").await?;
+    assert_eq!(state, "available");
+    assert!(detail.starts_with("The last backup of this service failed"), "{detail}");
+
+    night.next();
+    tonight("succeeded").await?;
     app.travel(15.minutes());
     night.updates().await?;
     assert_eq!(night.wiki.runs("web"), Some(new));

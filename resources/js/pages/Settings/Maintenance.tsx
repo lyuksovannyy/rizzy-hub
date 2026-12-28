@@ -412,7 +412,7 @@ function Updates({
                                 name="updates_hour"
                                 defaultValue={String(settings.updates_hour)}
                                 options={hours}
-                                hint={`${timezone} time, within the four hours after it. A service whose backup is due that night waits for it.`}
+                                hint={`${timezone} time, within the four hours after it. A service waits for its backup, and is left alone while the last one failed.`}
                                 error={errors.updates_hour}
                             />
                         </div>

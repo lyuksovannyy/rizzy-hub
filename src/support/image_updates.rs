@@ -39,6 +39,8 @@ use crate::support::{backup_plans, backups, databases, machines, nightly, operat
 const CUT_OFF: &str = "The hub stopped while it asked. It asks again the next night.";
 const GONE: &str = "It isn't in the Compose file that runs. Deploy it, then the hub can update it.";
 const PINNED: &str = "Its image is pinned to one digest.";
+const NO_BACKUP: &str = "The last backup of this service failed, and an update may change its data. The hub waits for a good \
+                         backup, or for you to update it.";
 const NOT_RUNNING: &str = "It doesn't run.";
 
 /// What the hub found out about one image.
@@ -160,9 +162,14 @@ async fn check(hub: &Hub, service: &Service, registry: &Registry) -> laravel::Re
     }
 
     let mut seen = Box::pin(look(hub, service, &wishes, current.as_ref(), registry)).await?;
+    let lacks_backup = lacks_backup(service).await?;
     let mut checked = Vec::new();
     for mut row in begun {
-        let Seen { image, digests, answer } = match &mut seen {
+        let Seen {
+            image,
+            digests,
+            mut answer,
+        } = match &mut seen {
             Ok(seen) => seen.remove(&row.compose_service).unwrap_or_else(|| Seen {
                 image: String::new(),
                 digests: Vec::new(),
@@ -174,6 +181,9 @@ async fn check(hub: &Hub, service: &Service, registry: &Registry) -> laravel::Re
                 answer: Answer::unknown(why.as_str()),
             },
         };
+        if answer.state == "available" && lacks_backup {
+            answer.detail.get_or_insert_with(|| NO_BACKUP.to_owned());
+        }
         let (mut failed_digest, mut failed_version) = (row.failed_digest.clone(), row.failed_version.clone());
         if answer.state == "current" {
             (failed_digest, failed_version) = (None, None);
@@ -661,13 +671,7 @@ async fn awaits_backup(service: &Service, night: &Range<Timestamp>, tz: &TimeZon
     if !plan.enabled || !backups::has_destinations().await? {
         return Ok(false);
     }
-    let last = Backup::query()
-        .filter(Backup::service_id.eq(service.id))
-        .filter(Backup::was_made_here())
-        .order_by(Backup::id.desc())
-        .first()
-        .await?
-        .map(|backup| backup.created_at);
+    let last = last_backup(service).await?.map(|backup| backup.created_at);
     let now = laravel::now();
     let hour = plan.settings.hour;
     let is_open = nightly::window(hour, &now, tz).is_some_and(|window| window.contains(&now.timestamp()));
@@ -681,13 +685,34 @@ async fn awaits_backup(service: &Service, night: &Range<Timestamp>, tz: &TimeZon
         let at = at.to_zoned_datetime(tz.clone());
         backups::is_due(&plan.settings.schedule, hour, last, &at, tz)
     });
-    if !is_due {
-        return Ok(false);
-    }
 
+    Ok(is_due && keeps_data(service).await?)
+}
+
+async fn last_backup(service: &Service) -> laravel::Result<Option<Backup>> {
+    Backup::query()
+        .filter(Backup::service_id.eq(service.id))
+        .filter(Backup::was_made_here())
+        .order_by(Backup::id.desc())
+        .first()
+        .await
+}
+
+/// Whether the service has something a backup would hold.
+async fn keeps_data(service: &Service) -> laravel::Result<bool> {
     Ok(Running::of(service)
         .await?
         .is_ok_and(|running| !running.stack.backed_up_volumes().is_empty()))
+}
+
+/// Whether the service is backed up and the last attempt failed, so nothing would bring back data
+/// as it is now.
+async fn lacks_backup(service: &Service) -> laravel::Result<bool> {
+    let has_failed = last_backup(service)
+        .await?
+        .is_some_and(|backup| backup.status == "failed");
+
+    Ok(has_failed && backup_plans::load(service).await?.enabled && keeps_data(service).await?)
 }
 
 /// Checks one service because somebody asked. Answers false when nothing in it asks for updates.
