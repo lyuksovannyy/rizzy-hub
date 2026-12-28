@@ -605,6 +605,7 @@ struct Past {
     status: String,
     changed: Option<bool>,
     images: Option<Json<Images>>,
+    images_gone: bool,
     server_id: Option<u64>,
     restores_id: Option<u64>,
 }
@@ -621,7 +622,8 @@ impl Past {
 }
 
 /// Deletes the service's deployments from before its last ten deploys, except those the hub still
-/// goes by. For after `tidy`, which finds the images of old versions through their rows.
+/// goes by. `tidy` finds the images of old versions through their rows, so the newest row that names an
+/// image stays until that is off the machine.
 pub async fn trim(service: &Service) -> laravel::Result<()> {
     // Without the logs, which are long.
     let past = db::table("deployments")
@@ -631,6 +633,7 @@ pub async fn trim(service: &Service) -> laravel::Result<()> {
             "status",
             "changed",
             "images",
+            "images_gone",
             "server_id",
             "restores_id",
         ])
@@ -672,6 +675,16 @@ fn expendable(past: &[Past], server_id: Option<u64>) -> Vec<u64> {
             .filter(|one| one.is_unfinished())
             .filter_map(|one| one.restores_id),
     );
+    let mut findable: BTreeSet<&String> = BTreeSet::new();
+    for one in past.iter().filter(|one| one.server_id == server_id && !one.images_gone) {
+        let mut is_new = false;
+        for id in one.images.iter().flat_map(|images| images.0.values()) {
+            is_new |= findable.insert(id);
+        }
+        if is_new {
+            needed.insert(one.id);
+        }
+    }
     let mut versions = Vec::new();
     let good = deploys.filter(|one| one.status == "succeeded" && one.server_id == server_id);
     needed.extend(
@@ -710,6 +723,25 @@ mod tests {
         }
     }
 
+    /// One whose image was removed.
+    fn cleaned(id: u64, image: &str) -> Past {
+        Past {
+            images_gone: true,
+            ..good(id, image)
+        }
+    }
+
+    #[test]
+    fn an_image_that_could_not_be_removed_keeps_the_newest_row_that_names_it() {
+        let mut rows: Vec<Past> = (10..20).rev().map(|id| good(id, "c")).collect();
+        rows.extend([good(9, "b"), good(8, "a"), good(7, "a"), good(6, "c")]);
+        assert_eq!(expendable(&rows, None), [7, 6]);
+
+        rows[11] = cleaned(8, "a");
+        rows[12] = cleaned(7, "a");
+        assert_eq!(expendable(&rows, None), [8, 7, 6]);
+    }
+
     #[test]
     fn ten_deploys_stay_and_what_is_newer_than_the_tenth() {
         let mut rows: Vec<Past> = (1..=14).rev().map(|id| good(id, "a")).collect();
@@ -727,7 +759,7 @@ mod tests {
             good(9, "c"),
             good(8, "c"),
             good(7, "b"),
-            good(6, "a"),
+            cleaned(6, "a"),
             past(5, "deploy", "failed"),
         ]);
         assert_eq!(
