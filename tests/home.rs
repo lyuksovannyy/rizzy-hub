@@ -217,7 +217,7 @@ async fn a_locked_startpage_shows_the_hubs_real_numbers(app: Application) -> lar
         .equals("overview.projects", 1)
         .equals("overview.services", 1)
         .equals("overview.running", 0)
-        .equals("overview.failed", 1)
+        .equals("overview.statuses", json!(["failed"]))
         .equals("overview.deploysPerDay.13", 1)
         .equals("deployments.0.service.name", "Blog")
         .equals("servers.0.host", "203.0.113.7")
@@ -228,7 +228,7 @@ async fn a_locked_startpage_shows_the_hubs_real_numbers(app: Application) -> lar
 }
 
 #[laravel::test]
-async fn a_service_the_hub_works_on_is_counted_as_that(app: Application) -> laravel::Result<()> {
+async fn the_startpage_gets_the_status_of_every_service(app: Application) -> laravel::Result<()> {
     let session = signed_in(&app).await?;
     let project = create!(Project { name: "Lab" }).await?;
     for status in ["updating", "deploying", "stopped"] {
@@ -247,9 +247,8 @@ async fn a_service_the_hub_works_on_is_counted_as_that(app: Application) -> lara
         .await
         .assert_inertia()
         .equals("overview.services", 3)
-        .equals("overview.working", 2)
         .equals("overview.running", 0)
-        .equals("overview.failed", 0);
+        .equals("overview.statuses", json!(["updating", "deploying", "stopped"]));
 
     Ok(())
 }
@@ -278,8 +277,7 @@ async fn hidden_widgets_keep_their_data_out_of_a_locked_page(app: Application) -
     page.equals("overview.projects", 1)
         .equals("overview.services", 1)
         .missing("overview.running")
-        .missing("overview.working")
-        .missing("overview.failed")
+        .missing("overview.statuses")
         .equals("deployments", serde_json::Value::Null)
         .equals("note", serde_json::Value::Null)
         .equals("noteHidden", true)
@@ -296,7 +294,7 @@ async fn hidden_widgets_keep_their_data_out_of_a_locked_page(app: Application) -
         .await
         .assert_inertia()
         .equals("overview.running", 0)
-        .equals("overview.failed", 1)
+        .equals("overview.statuses", json!(["failed"]))
         .equals("deployments.0.service.name", "Blog")
         .equals("noteHidden", false)
         .equals("servers.0.host", "203.0.113.7");

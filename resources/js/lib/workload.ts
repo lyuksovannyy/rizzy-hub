@@ -52,6 +52,10 @@ export const isOff = (status: string) => ['new', 'stopped'].includes(status);
 export const isWorking = (status: string) =>
     ['updating', 'deploying', 'stopping', 'restoring', 'removing'].includes(status);
 
+/** Something is wrong with it, and nobody is on it. */
+export const isInTrouble = (status: string) =>
+    ['failed', 'unhealthy', 'missing', 'down', 'partial', 'restarting'].includes(status);
+
 export interface StatusCount {
     status: string;
     label: string;

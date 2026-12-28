@@ -179,23 +179,13 @@ async fn overview(reveals: &impl Fn(&[&str]) -> bool) -> laravel::Result<serde_j
     if reveals(&["status", "overview"]) {
         let live = LiveStatuses::load().await?;
         let shown: Vec<_> = services.iter().map(|service| live.of(service)).collect();
-        let count = |statuses: &[&str]| shown.iter().filter(|s| statuses.contains(&s.status.as_str())).count();
-        overview.insert("running".into(), json!(count(&["running"])));
+        let statuses: Vec<_> = shown.iter().map(|live| live.status.as_str()).collect();
         overview.insert(
-            "working".into(),
-            json!(count(&["updating", "deploying", "stopping", "restoring", "removing"])),
+            "running".into(),
+            json!(statuses.iter().filter(|s| **s == "running").count()),
         );
-        overview.insert(
-            "failed".into(),
-            json!(count(&[
-                "failed",
-                "down",
-                "missing",
-                "partial",
-                "unhealthy",
-                "restarting"
-            ])),
-        );
+        // One for each service; the page counts them with the words a project's card has.
+        overview.insert("statuses".into(), json!(statuses));
         // The oldest look these numbers rest on, once it is too old to pass for now.
         let stale = shown.iter().filter_map(|s| s.seen.as_ref()).filter(|seen| seen.stale);
         overview.insert("asOf".into(), json!(stale.map(|seen| seen.at).min()));

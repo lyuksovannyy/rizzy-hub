@@ -1339,7 +1339,7 @@ async fn a_dead_container_corrects_its_services_status_on_every_page(app: Applic
             .assert_ok()
             .assert_inertia()
             .equals("overview.running", i64::from(status == "running"))
-            .equals("overview.failed", i64::from(status != "running"));
+            .equals("overview.statuses", json!([status]));
     }
     shows("/projects".into(), "projects.0.services.0", "missing").await;
     let project = Project::query().first().await?.unwrap();

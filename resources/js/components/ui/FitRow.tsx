@@ -18,6 +18,7 @@ export default function FitRow<T>({
     keyOf,
     render,
     label,
+    className,
 }: {
     items: T[];
     rows?: number;
@@ -25,6 +26,8 @@ export default function FitRow<T>({
     render: (item: T) => ReactNode;
     /** What they are, in the plural: "services". */
     label: string;
+    /** Other gaps between them. */
+    className?: string;
 }) {
     const ruler = useRef<HTMLDivElement>(null);
     const [count, setCount] = useState(items.length);
@@ -63,7 +66,7 @@ export default function FitRow<T>({
                 ref={ruler}
                 aria-hidden
                 inert
-                className={cn(line, 'invisible absolute inset-x-0 top-0 h-0 overflow-hidden')}
+                className={cn(line, className, 'invisible absolute inset-x-0 top-0 h-0 overflow-hidden')}
             >
                 {items.map((item) => (
                     <span key={keyOf(item)} className="max-w-full shrink-0">
@@ -72,7 +75,7 @@ export default function FitRow<T>({
                 ))}
                 <span className={moreClass}>+{items.length}</span>
             </div>
-            <ul aria-label={label} className={line}>
+            <ul aria-label={label} className={cn(line, className)}>
                 {shown.map((item) => (
                     // Alone beside the "+N", a long one is cut to leave it room.
                     <li

@@ -10,10 +10,12 @@ import Dialog from '@/components/ui/Dialog';
 import WholeRows from '@/components/home/WholeRows';
 import WidgetMenu from '@/components/home/WidgetMenu';
 import type { MenuAnchor, MenuEntry } from '@/components/home/WidgetMenu';
+import FitRow from '@/components/ui/FitRow';
 import Icon from '@/components/ui/Icon';
 import type { IconName } from '@/components/ui/Icon';
 import OptionList from '@/components/ui/OptionList';
 import SearchField from '@/components/ui/SearchField';
+import { CountOf } from '@/components/ui/StatusCounts';
 import Status, { StatusIcon, stateOf, statusLabel } from '@/components/ui/Status';
 import Time from '@/components/ui/Time';
 import { confirm } from '@/lib/confirm';
@@ -24,6 +26,7 @@ import type { Hit } from '@/lib/search';
 import { requestUnlock, unlockFirst, useUnlocked } from '@/lib/unlock';
 import { useOptions } from '@/lib/useOptions';
 import { cn } from '@/lib/utils';
+import { isInTrouble, summarise } from '@/lib/workload';
 import type { Service, SharedProps } from '@/types';
 import type { Look } from '@/types/look';
 
@@ -72,10 +75,8 @@ export interface Overview {
     fromGit?: number;
     databases?: number;
     running?: number;
-    /** The hub is doing something to them. */
-    working?: number;
-    /** Deployed and not stopped, but failed, down or not well. */
-    failed?: number;
+    /** The status of every service, in no order. */
+    statuses?: string[];
     /** When the oldest look behind these numbers was, once that is too long ago to pass for now. */
     asOf?: string | null;
     /** Deploys on each of the last 14 days, oldest first. */
@@ -1246,39 +1247,40 @@ export function DeploysWidget({ overview }: { overview: Overview }) {
     );
 }
 
+const bars: Record<Tone, string> = {
+    success: 'bg-success',
+    info: 'bg-info',
+    warning: 'bg-warning',
+    danger: 'bg-danger',
+    neutral: 'bg-fg-subtle',
+    accent: 'bg-accent',
+};
+
+/** The hub's services by status, in the words and the order of a project's card. */
 export function StatusWidget({ overview }: { overview: Overview }) {
-    const { services = 0, running = 0, failed = 0, working = 0 } = overview;
-    const idle = Math.max(0, services - running - failed - working);
-    const rows = [
-        { label: 'healthy', value: running, state: stateOf('running'), bar: 'bg-success' },
-        { label: 'need attention', value: failed, state: stateOf('needs-attention'), bar: 'bg-warning' },
-        ...(working > 0
-            ? [{ label: 'in progress', value: working, state: stateOf('running', 'job'), bar: 'bg-info' }]
-            : []),
-        { label: 'not running', value: idle, state: stateOf('idle'), bar: 'bg-fg-subtle' },
-    ];
+    const counts = summarise((overview.statuses ?? []).map((status) => ({ status })));
 
     return (
         <StatCard caption="Status">
             <Split
-                label={rows.map((row) => `${row.value} ${row.label}`).join(', ')}
-                parts={rows.map((row) => ({ value: row.value, className: row.bar }))}
+                label={counts.map(({ count, label }) => `${count} ${label}`).join(', ') || 'No services'}
+                parts={counts.map(({ status, count }) => ({ value: count, className: bars[stateOf(status).tone] }))}
             />
-            {/* The card has the height of three lines. */}
-            <div className={cn('grid gap-x-2 gap-y-1 text-sm', rows.length > 3 && 'grid-cols-[auto_minmax(0,1fr)]')}>
-                {rows.map((row) => (
-                    <div
-                        key={row.label}
-                        className={cn('flex min-w-0 items-center', rows.length > 3 ? 'gap-1.5' : 'gap-2.5')}
-                    >
-                        <StatusIcon state={row.state} className="shrink-0" />
-                        <span className={cn('font-semibold tabular-nums', rows.length <= 3 && 'min-w-5.5')}>
-                            {row.value}
-                        </span>
-                        <span className="truncate text-fg-muted">{row.label}</span>
-                    </div>
-                ))}
-            </div>
+            {counts.length === 0 ? (
+                <p className="text-sm text-fg-muted">No services yet</p>
+            ) : (
+                <div className="text-sm text-fg-muted">
+                    {/* The card has the height of three lines. */}
+                    <FitRow
+                        items={counts}
+                        rows={3}
+                        keyOf={({ status }) => status}
+                        render={(count) => <CountOf {...count} />}
+                        label="statuses"
+                        className="gap-x-3 gap-y-0.5"
+                    />
+                </div>
+            )}
         </StatCard>
     );
 }
@@ -1286,7 +1288,10 @@ export function StatusWidget({ overview }: { overview: Overview }) {
 /** The old all-in-one numbers card, kept for layouts saved before the four stat cards. */
 export function OverviewWidget({ overview }: { overview: Overview }) {
     const locked = !useUnlocked();
-    const { projects = 0, services = 0, running = 0, failed = 0 } = overview;
+    const { projects = 0, services = 0, running = 0, statuses = [] } = overview;
+    const troubled = summarise(statuses.filter(isInTrouble).map((status) => ({ status })));
+    const troubles = troubled.reduce((sum, { count }) => sum + count, 0);
+    const worst = stateOf(troubled[0]?.status ?? 'needs-attention');
     const tiles = [
         { label: 'Projects', value: projects, href: '/projects', tone: '' },
         { label: 'Services', value: services, href: '/projects', tone: '' },
@@ -1298,11 +1303,12 @@ export function OverviewWidget({ overview }: { overview: Overview }) {
             state: stateOf('running'),
         },
         {
-            label: 'Need attention',
-            value: failed,
+            label: troubles === 1 ? 'Needs attention' : 'Need attention',
+            value: troubles,
             href: '/projects',
-            tone: failed > 0 ? 'text-warning' : '',
-            state: stateOf('needs-attention'),
+            tone: troubles === 0 ? '' : worst.tone === 'danger' ? 'text-danger' : 'text-warning',
+            state: worst,
+            title: troubled.map(({ count, label }) => `${count} ${label}`).join(', '),
         },
     ];
 
@@ -1312,6 +1318,7 @@ export function OverviewWidget({ overview }: { overview: Overview }) {
                 <Link
                     key={tile.label}
                     href={tile.href}
+                    title={tile.title || undefined}
                     onClick={(event) => unlockFirst(event, locked)}
                     className="rounded-md px-2 py-2 hover:bg-hover"
                 >
