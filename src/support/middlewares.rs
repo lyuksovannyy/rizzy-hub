@@ -143,7 +143,7 @@ pub struct Setting<'a> {
 }
 
 /// Refuses what doesn't go together.
-pub fn check(picks: &[Pick], setting: &Setting<'_>) -> laravel::Result<()> {
+pub async fn check(picks: &[Pick], setting: &Setting<'_>) -> laravel::Result<()> {
     if picks.is_empty() {
         return Ok(());
     }
@@ -166,11 +166,21 @@ pub fn check(picks: &[Pick], setting: &Setting<'_>) -> laravel::Result<()> {
     {
         invalid!(middlewares => format!("{BEHIND_CLOUDFLARE} Turn the cloud off, or leave {} out.", pick.name));
     }
-    if let Some(pick) = picks
-        .iter()
-        .find(|pick| pick.rule.as_ref().is_some_and(|rule| leads_to(rule, setting.hostname)))
-    {
-        invalid!(middlewares => format!("{} sends visitors to {} itself, round in a circle.", pick.name, setting.hostname));
+    let hostname = setting.hostname;
+    let mut hops = None;
+    for pick in picks {
+        let Some(target) = pick.rule.as_ref().and_then(other_host) else {
+            continue;
+        };
+        if target == hostname {
+            invalid!(middlewares => format!("{} sends visitors to {hostname} itself, round in a circle.", pick.name));
+        }
+        if hops.is_none() {
+            hops = Some(Hops::all().await?);
+        }
+        if hops.as_ref().is_some_and(|hops| hops.lead_from(target, hostname)) {
+            invalid!(middlewares => format!("{} sends visitors to {target}, and that sends them back to {hostname}, round in a circle.", pick.name));
+        }
     }
 
     Ok(())
@@ -183,16 +193,92 @@ pub fn needs_visitors(kind: &str) -> bool {
     ["ip_allow", "rate_limit"].contains(&kind)
 }
 
-fn leads_to(rule: &proxy::Middleware, hostname: &str) -> bool {
-    matches!(rule, proxy::Middleware::Redirect { to: RedirectTo::Host, target, .. } if target == hostname)
+/// The host a redirect sends every visitor to.
+fn other_host(rule: &proxy::Middleware) -> Option<&str> {
+    match rule {
+        proxy::Middleware::Redirect {
+            to: RedirectTo::Host,
+            target,
+            ..
+        } => Some(target),
+        _ => None,
+    }
 }
 
-/// The names in `domains` that `rule` would send to themselves.
-pub fn circles<'a>(rule: &proxy::Middleware, domains: &'a [ServiceDomain]) -> Option<&'a str> {
-    domains
+/// Which names send their visitors to which others.
+#[derive(Default)]
+struct Hops(HashMap<String, Vec<String>>);
+
+impl Hops {
+    async fn all() -> laravel::Result<Self> {
+        Self::without(None).await
+    }
+
+    /// Those of every middleware but `left_out`.
+    async fn without(left_out: Option<u64>) -> laravel::Result<Self> {
+        let picks = by_domain().await?;
+        let ids: Vec<u64> = picks.keys().copied().collect();
+        let mut hops = Self::default();
+        for domain in ServiceDomain::query()
+            .filter(ServiceDomain::id.is_in(ids))
+            .get()
+            .await?
+        {
+            let picks = picks.get(&domain.id).into_iter().flatten();
+            for pick in picks.filter(|pick| left_out.is_none() || pick.id != left_out) {
+                if let Some(target) = pick.rule.as_ref().and_then(other_host) {
+                    hops.add(&domain.hostname, target);
+                }
+            }
+        }
+
+        Ok(hops)
+    }
+
+    fn add(&mut self, from: &str, to: &str) {
+        self.0.entry(from.to_owned()).or_default().push(to.to_owned());
+    }
+
+    /// Whether a visitor of `from` ends up at `to`, however many names are between them.
+    fn lead_from(&self, from: &str, to: &str) -> bool {
+        let mut seen = vec![from];
+        let mut next = 0;
+        while let Some(name) = seen.get(next).copied() {
+            next += 1;
+            for target in self.0.get(name).into_iter().flatten() {
+                if target == to {
+                    return true;
+                }
+                if !seen.contains(&target.as_str()) {
+                    seen.push(target);
+                }
+            }
+        }
+
+        false
+    }
+}
+
+/// A name in `domains` whose visitors would come back to it if `middleware`, which they all have,
+/// became `rule`.
+pub async fn circle(
+    middleware: &Middleware,
+    rule: &proxy::Middleware,
+    domains: &[ServiceDomain],
+) -> laravel::Result<Option<String>> {
+    let Some(target) = other_host(rule) else {
+        return Ok(None);
+    };
+    let mut hops = Hops::without(Some(middleware.id)).await?;
+    for domain in domains {
+        hops.add(&domain.hostname, target);
+    }
+
+    Ok(domains
         .iter()
-        .map(|domain| domain.hostname.as_str())
-        .find(|hostname| leads_to(rule, hostname))
+        .map(|domain| &domain.hostname)
+        .find(|hostname| hops.lead_from(hostname, hostname))
+        .cloned())
 }
 
 /// What stands in front of every name, by the domain's id.

@@ -69,7 +69,7 @@ impl Rules<'_> {
             signs_in: guard.is_some(),
             proxied: self.proxied,
         };
-        middlewares::check(&picks, &setting)?;
+        middlewares::check(&picks, &setting).await?;
 
         Ok((picks, guard))
     }
@@ -226,7 +226,7 @@ pub async fn update(
             .map_or_else(|| service_domain.is_guarded(), Choice::signs_in),
         proxied: form.proxied,
     };
-    middlewares::check(&picks, &setting)?;
+    middlewares::check(&picks, &setting).await?;
     // Rules about who gets in that a new sign-in takes the place of stay until that is written down.
     let replaced: Vec<Pick> = match &choice {
         Some(choice) if choice.signs_in() => {

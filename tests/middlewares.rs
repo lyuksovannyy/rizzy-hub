@@ -467,6 +467,29 @@ async fn what_does_not_go_together_is_refused(app: Application) -> laravel::Resu
         .await
         .assert_invalid_messages(&[("target", "round in a circle")]);
 
+    // Nor can a place it leads to by way of others.
+    let back = lab
+        .make(
+            &app,
+            json!({ "name": "Back", "kind": "redirect", "to": "host", "target": "blog.lan" }),
+        )
+        .await?;
+    let on = lab
+        .make(
+            &app,
+            json!({ "name": "On", "kind": "redirect", "to": "host", "target": "old.lan" }),
+        )
+        .await?;
+    lab.added(&app, "old.lan", json!({ "middlewares": [back.uuid] }))
+        .await?;
+    lab.add(&app, "nas.example.com", true, json!({ "middlewares": [on.uuid] }))
+        .await
+        .assert_invalid_messages(&[("middlewares", "sends visitors to old.lan, and that sends them back")]);
+    let there = json!({ "name": "Moved", "kind": "redirect", "to": "host", "target": "old.lan" });
+    lab.put(&app, &path, there)
+        .await
+        .assert_invalid_messages(&[("target", "round in a circle")]);
+
     // The automatic connection doesn't put Authentik on top of a password either.
     lab.edit(&app, &blog, json!({ "middlewares": [family.uuid] }))
         .await

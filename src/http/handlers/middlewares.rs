@@ -176,7 +176,7 @@ pub async fn update(
     let stored = middleware.rule();
     let rule = rule(form, stored.as_ref()).await?;
     let domains = middlewares::used_by(&middleware).await?;
-    if let Some(hostname) = middlewares::circles(&rule, &domains) {
+    if let Some(hostname) = middlewares::circle(&middleware, &rule, &domains).await? {
         invalid!(target => format!("{hostname} has this middleware, so its visitors would go round in a circle."));
     }
 
