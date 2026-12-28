@@ -25,8 +25,11 @@ pub const SECRET_FIELDS: &[&str] = &[
     "content",
     "credential",
     "env",
+    // A pasted address may have a login in it.
+    "git_url",
     "headers",
     "recovery_key",
+    "repository",
     "secret",
     "secret_key",
     "token",

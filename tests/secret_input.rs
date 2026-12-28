@@ -2,7 +2,7 @@
 //! sessions are plain rows in the database.
 
 use app::SECRET_FIELDS;
-use app::models::{Project, User};
+use app::models::{Project, Service, User};
 use laravel::db;
 use laravel::model::create;
 use laravel::testing::prelude::*;
@@ -32,7 +32,15 @@ async fn a_refused_form_leaves_no_secret_in_the_session(app: Application) -> lar
         .await;
     let project = create!(Project { name: "Lab" }).await?;
     let new_service = format!("/projects/{}/services", project.uuid);
-    let forms: [(&str, &[(&str, &str)]); 8] = [
+    let service = create!(Service {
+        project: &project,
+        name: "Blog",
+        app_name: "blog-abc123",
+        compose: "",
+    })
+    .await?;
+    let source = format!("/services/{}/git-source", service.uuid);
+    let forms: [(&str, &[(&str, &str)]); 9] = [
         ("/domains/providers", &[("name", ""), ("token", "TOP-SECRET")]),
         ("/git", &[("name", "typed-name"), ("kind", ""), ("token", "TOP-SECRET")]),
         (
@@ -47,6 +55,14 @@ async fn a_refused_form_leaves_no_secret_in_the_session(app: Application) -> lar
                 ("server", "local"),
                 ("env", "DB_PASSWORD=TOP-SECRET"),
                 ("compose", "services: {db: {environment: {PASSWORD: TOP-SECRET}}}"),
+            ],
+        ),
+        (
+            &source,
+            &[
+                ("git_url", "https://me:TOP-SECRET@github.com/me/blog"),
+                ("repository", "https://me:TOP-SECRET@github.com/me/blog"),
+                ("compose_path", "compose.yaml"),
             ],
         ),
         ("/unlock", &[("to", "/"), ("code", "TOP-SECRET")]),
@@ -71,7 +87,11 @@ async fn a_refused_form_leaves_no_secret_in_the_session(app: Application) -> lar
     ];
 
     for (path, fields) in forms {
-        app.post(path)
+        let request = match path.ends_with("/git-source") {
+            true => app.put(path),
+            false => app.post(path),
+        };
+        request
             .with_cookies_from(&session)
             .from("/")
             .form(fields)
@@ -95,7 +115,7 @@ async fn a_refused_form_leaves_no_secret_in_the_session(app: Application) -> lar
 /// Fields whose names give nothing away, so the search below can't miss them.
 #[test]
 fn fields_that_only_hold_secrets_inside_are_kept_out_of_old_input() {
-    for name in ["code", "compose", "env", "webhook_url"] {
+    for name in ["code", "compose", "env", "git_url", "repository", "webhook_url"] {
         assert!(SECRET_FIELDS.contains(&name), "{name}");
     }
 }

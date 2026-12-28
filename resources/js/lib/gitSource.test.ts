@@ -1,6 +1,6 @@
 import { expect, test } from 'vite-plus/test';
 
-import { askable, fileUrl, isFilePath, shortAddress } from '@/lib/gitSource';
+import { askable, fileUrl, isFilePath, loginProblem, shortAddress } from '@/lib/gitSource';
 
 test('a repository is asked once its name or address is whole', () => {
     const of = (provider: string, typed: string) => askable({ provider, repository: typed, url: typed });
@@ -24,4 +24,18 @@ test('a path stays inside the repository', () => {
 
 test('an address is shortened to what tells it apart', () => {
     expect(shortAddress('https://github.com/me/blog.git')).toBe('github.com/me/blog');
+});
+
+test('an address with a login in it is never asked about', () => {
+    for (const typed of [
+        'https://me:ghp_token@github.com/me/blog',
+        ' HTTPS://ghp_token@github.com/me/blog',
+        'https://me:p%40ss@github.com',
+    ]) {
+        expect(askable({ provider: '', repository: '', url: typed })).toBeNull();
+        expect(askable({ provider: 'a1', repository: typed, url: '' })).toBeNull();
+        expect(loginProblem(typed)).toContain('Leave the login out');
+    }
+    expect(loginProblem('https://git.example.com/@me/blog')).toBeNull();
+    expect(askable({ provider: '', repository: '', url: 'https://git.example.com/@me/blog' })).not.toBeNull();
 });
