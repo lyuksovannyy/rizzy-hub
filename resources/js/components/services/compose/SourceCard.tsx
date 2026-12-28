@@ -149,9 +149,11 @@ function Repository({
             className="space-y-3"
             options={{ preserveScroll: true }}
             onBefore={(visit) => {
+                // Asking whether to replace the file by nothing would be noise: the hub says what is missing.
+                const { repository, git_url, compose_path } = visit.data as Record<string, string | undefined>;
+                if (!(repository || git_url) || !compose_path) return true;
                 const replaces = !git && (service.compose.trim() !== '' || unsaved());
-                const { compose_path: path } = visit.data as Record<string, string>;
-                const ask = confirmFirst(question(path || 'Compose file'), () => form.current?.submit(), {
+                const ask = confirmFirst(question(compose_path), () => form.current?.submit(), {
                     action: 'Use this repository',
                 });
                 return !replaces || ask();

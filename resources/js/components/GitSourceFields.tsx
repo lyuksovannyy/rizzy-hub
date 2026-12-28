@@ -41,13 +41,16 @@ export default function GitSourceFields({
     const [provider, setProvider] = useState(initial?.url ? '' : (initial?.provider ?? providers[0]?.uuid ?? ''));
     const [repository, setRepository] = useState(initial?.repository ?? '');
     const [url, setUrl] = useState(initial?.url ?? '');
-    // Empty until somebody chooses: then it is what the repository opens with, and its first Compose file.
+    // Empty until somebody chooses: then it is what the repository opens with, and its own Compose file.
     const [branch, setBranch] = useState(initial?.branch ?? '');
     const [path, setPath] = useState(initial?.compose_path ?? '');
 
     const answer = useRepositories(provider);
     const [files, branches, reading] = useRepositoryFiles(askable({ provider, repository, url }), branch);
     const found = files?.compose_files ?? [];
+    // One at the top is the app's own, and so is the only one; of many others nobody can tell.
+    const preset = found.length === 1 ? found[0] : found.find((file) => !file.includes('/'));
+    const isOpenChoice = found.length > 0 && !preset && path === '';
     const ready = !reading || path !== '';
     useEffect(() => onReady(ready), [ready, onReady]);
 
@@ -124,7 +127,7 @@ export default function GitSourceFields({
                     options={found}
                     listLabel="Compose files"
                     value={path}
-                    preset={reading ? '' : (found[0] ?? 'compose.yaml')}
+                    preset={reading ? '' : found.length > 0 ? (preset ?? '') : 'compose.yaml'}
                     onChange={setPath}
                     error={errors.compose_path}
                 />
@@ -134,7 +137,9 @@ export default function GitSourceFields({
                     ? 'Reading the repository…'
                     : files?.error
                       ? `Could not list its Compose files. ${files.error}`
-                      : files && found.length === 0 && 'No Compose file has the usual name there. Type its path.'}
+                      : isOpenChoice
+                        ? `${found.length} Compose files, none of them at the top: pick the one to run.`
+                        : files && found.length === 0 && 'No Compose file has the usual name there. Type its path.'}
             </p>
         </>
     );
