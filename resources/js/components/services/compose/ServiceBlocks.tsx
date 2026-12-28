@@ -10,7 +10,7 @@ import Button from '@/components/ui/Button';
 import EmptyState from '@/components/ui/EmptyState';
 import EntityIcon from '@/components/ui/EntityIcon';
 import DataList from '@/components/ui/list/DataList';
-import type { Column } from '@/components/ui/list/DataList';
+import type { Column, ListGrouping } from '@/components/ui/list/DataList';
 import ListCard from '@/components/ui/list/ListCard';
 import SectionHeader from '@/components/ui/SectionHeader';
 import { shortImage } from '@/lib/containers';
@@ -20,6 +20,8 @@ import type { ComposeBlock } from '@/types/compose';
 const titleOf = ({ service, display }: ComposeBlock) => display.name || service;
 
 const updateLabels = { off: 'Off', same_tag: 'Same tag', patch: 'Patch versions' } as const;
+
+const kindOf = ({ engine }: ComposeBlock) => (engine ? 'database' : 'application');
 
 const columns: Column<ComposeBlock>[] = [
     {
@@ -38,6 +40,18 @@ const columns: Column<ComposeBlock>[] = [
         searchable: true,
     },
     {
+        id: 'kind',
+        label: 'Kind',
+        value: kindOf,
+        filter: {
+            kind: 'select',
+            options: [
+                { value: 'application', label: 'Application' },
+                { value: 'database', label: 'Database' },
+            ],
+        },
+    },
+    {
         id: 'update',
         label: 'Automatic updates',
         value: ({ update }) => update,
@@ -47,6 +61,21 @@ const columns: Column<ComposeBlock>[] = [
         },
     },
 ];
+
+const groupings: ListGrouping<ComposeBlock>[] = [
+    {
+        id: 'kind',
+        label: 'Kind',
+        key: kindOf,
+        groups: [
+            { key: 'application', label: 'Applications' },
+            { key: 'database', label: 'Databases' },
+        ],
+    },
+];
+
+/** Whether to group by kind from the start. A header over nearly every card would empty the grid. */
+export const isMixed = (blocks: ComposeBlock[]) => blocks.length >= 4 && new Set(blocks.map(kindOf)).size > 1;
 
 /** The services of the Compose file in the editor. A change of one is written into that text. */
 export default function ServiceBlocks({
@@ -120,6 +149,8 @@ export default function ServiceBlocks({
                 rowId={({ service }) => service}
                 columns={columns}
                 source={{ kind: 'client', rows: read.blocks }}
+                groupings={groupings}
+                initial={{ group: isMixed(read.blocks) ? 'kind' : null }}
                 pending={({ service }) => (service === asking ? 'Reading' : null)}
                 views={['cards']}
                 cardPrimary

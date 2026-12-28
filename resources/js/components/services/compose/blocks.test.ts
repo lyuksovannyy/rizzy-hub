@@ -2,6 +2,7 @@ import { expect, test, vi } from 'vite-plus/test';
 
 import { addedNote } from '@/components/services/compose/AddDatabase';
 import { countVariables } from '@/components/services/compose/EnvironmentText';
+import { isMixed } from '@/components/services/compose/ServiceBlocks';
 import { isRetyped, runSteps, stepsOf } from '@/components/services/compose/blockSteps';
 import { changedDetails, isAnotherMajor, isVersionMissing } from '@/components/services/compose/ServiceBlockDialog';
 import { readAfter, readCurrent } from '@/components/services/compose/useComposeBlocks';
@@ -109,4 +110,12 @@ test('an emptied version is refused, and one nobody touched is not', () => {
     expect(isVersionMissing(changedDetails({ version: ' ' }, block))).toBe(true);
     expect(isVersionMissing(changedDetails({ version: '' }, { ...block, version: null }))).toBe(false);
     expect(isVersionMissing(changedDetails({ display_name: '' }, block))).toBe(false);
+});
+
+test('a file with several applications and databases is grouped by kind, a small one is not', () => {
+    const db = { ...block, engine: 'postgres' };
+
+    expect(isMixed([block, block, db, db])).toBe(true);
+    expect(isMixed([block, db])).toBe(false);
+    expect(isMixed([block, block, block, block])).toBe(false);
 });
