@@ -17,6 +17,7 @@ use hub_ops::{Action as ContainerAction, Containers, Engine, FileError, Standsti
 use laravel::db::{Builder, Json};
 use laravel::model::{create, update};
 use laravel::prelude::*;
+use laravel::str::Uuid;
 use laravel::task;
 use laravel::time::tz::TimeZone;
 use laravel::time::{Timestamp, ToSpan, ZonedDateTime};
@@ -1017,18 +1018,18 @@ pub(crate) fn store_uploaded(mut backup: Backup, files: Files, folder: PathBuf) 
     }))
 }
 
-/// The backups this process is deleting.
-static DELETING: LazyLock<Mutex<HashSet<u64>>> = LazyLock::new(Mutex::default);
+/// The backups this process is deleting, by UUID: numeric ids repeat between the databases of tests.
+static DELETING: LazyLock<Mutex<HashSet<Uuid>>> = LazyLock::new(Mutex::default);
 
-fn deleting() -> MutexGuard<'static, HashSet<u64>> {
+fn deleting() -> MutexGuard<'static, HashSet<Uuid>> {
     DELETING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Keeps a backup in `DELETING` until dropped, also when its work panics.
-struct Deleting(u64);
+struct Deleting(Uuid);
 
 impl Deleting {
-    fn new(id: u64) -> Option<Self> {
+    fn new(id: Uuid) -> Option<Self> {
         // Not `then_some`: dropping the one it made in vain would wait for this very lock.
         deleting().insert(id).then(|| Self(id))
     }
@@ -1043,7 +1044,7 @@ impl Drop for Deleting {
 /// Whether somebody deletes the backup right now, or has. A restore asks once its own row is there,
 /// and `delete` looks for that row once it stands in `DELETING`, so one of them always sees the other.
 pub(crate) async fn is_going(backup: &Backup) -> laravel::Result<bool> {
-    Ok(deleting().contains(&backup.id) || Backup::find(backup.id).await?.is_none())
+    Ok(deleting().contains(&backup.uuid) || Backup::find(backup.id).await?.is_none())
 }
 
 async fn is_restoring(service_id: u64) -> laravel::Result<bool> {
@@ -1060,7 +1061,7 @@ pub async fn delete(backup: &Backup) -> laravel::Result<Result<(), String>> {
     if backup.is_active() {
         return Ok(Err("It is still being made. Delete it when it has ended.".into()));
     }
-    let Some(_deleting) = Deleting::new(backup.id) else {
+    let Some(_deleting) = Deleting::new(backup.uuid) else {
         return Ok(Err("It is being deleted already.".into()));
     };
     if is_restoring(backup.service_id).await? {
@@ -1122,7 +1123,7 @@ pub async fn prune(service: &Service) -> laravel::Result<()> {
         .await?;
 
     for backup in expired {
-        let Some(_deleting) = Deleting::new(backup.id) else {
+        let Some(_deleting) = Deleting::new(backup.uuid) else {
             continue;
         };
         // Maybe from this one. The next good backup deletes it then.
