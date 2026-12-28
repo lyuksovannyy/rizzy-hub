@@ -589,6 +589,32 @@ async fn a_rollback_never_overwrites_what_was_saved_while_it_began(app: Applicat
     Ok(())
 }
 
+#[laravel::test(app = crate::hub)]
+async fn one_image_that_is_gone_hides_no_other(app: Application) -> laravel::Result<()> {
+    let wiki = Wiki::new(&app).await?;
+    let (deployment, web) = wiki.release("one").await?;
+    let db = deployment.images.unwrap().0["db"].clone();
+    let service = wiki.service().await?;
+    let left =
+        async || -> laravel::Result<Vec<String>> { Ok(rollbacks::on_record(&service).await?.into_iter().collect()) };
+
+    rollbacks::forget_image(None, &web).await?;
+    assert_eq!(left().await?, std::slice::from_ref(&db));
+    let mut row = Deployment::find_or_fail(deployment.id).await?;
+    assert!(row.images_gone, "there is no way back to it");
+    rollbacks::forget_image(None, &db).await?;
+    assert!(left().await?.is_empty());
+
+    // A row from before the hub noted which ones: it asks the machine again.
+    update!(row {
+        gone_images: None::<db::Json<Vec<String>>>
+    })
+    .await?;
+    assert_eq!(left().await?.len(), 2);
+
+    Ok(())
+}
+
 /// What a restore leaves behind: no container, and a status that is up to the next deploy.
 async fn restored(wiki: &Wiki) -> laravel::Result<()> {
     wiki.forget("web");

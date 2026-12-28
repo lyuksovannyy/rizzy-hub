@@ -52,6 +52,10 @@ pub struct Deployment {
     #[default]
     #[serde(skip)]
     pub images_gone: bool,
+    /// Which of them the hub saw leave. None with `images_gone` on rows older than the column, where
+    /// the cleanup finds out again.
+    #[serde(skip)]
+    pub gone_images: Option<Json<Vec<String>>>,
     /// The IDs of the images it pulled or built that are still on the machine, until its containers
     /// are in service: from then on they are among `images`.
     #[serde(skip)]

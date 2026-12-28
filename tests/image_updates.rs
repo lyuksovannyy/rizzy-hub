@@ -1196,7 +1196,7 @@ async fn the_migration_can_be_run_again(app: Application) -> laravel::Result<()>
         .filter(col("migration").like("2026_12_28_8000%"))
         .delete()
         .await?;
-    assert_eq!(forgotten, 4);
+    assert_eq!(forgotten, 5);
 
     app.command("migrate --force").await.assert_successful();
 

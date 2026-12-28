@@ -481,6 +481,18 @@ struct Version {
     images: Json<Images>,
 }
 
+/// The images a deployment ran, and those of them that left its machine since.
+#[derive(db::FromRow)]
+struct Ran {
+    id: u64,
+    images: Json<Images>,
+    gone_images: Option<Json<Vec<String>>>,
+}
+
+fn is_gone(gone: Option<&Json<Vec<String>>>, id: &String) -> bool {
+    gone.is_some_and(|gone| gone.0.contains(id))
+}
+
 /// How many good versions of a service keep their images, the one that runs included.
 async fn kept_versions() -> laravel::Result<usize> {
     let maintenance = Maintenance::current().await?;
@@ -551,12 +563,24 @@ pub async fn forget_image(server_id: Option<u64>, id: &str) -> laravel::Result<(
         return Ok(());
     }
     let named = format!("%\"{id}\"%");
-    let ran_it = Deployment::query()
+    let ran_it = db::table("deployments")
+        .select(["id", "images", "gone_images"])
         .filter(Deployment::server_id.eq(server_id))
-        .filter(Deployment::images_gone.eq(false))
-        .filter(db::raw!("images like {named}"));
-
-    update!(ran_it { images_gone: true }).await?;
+        .filter(db::raw!("images like {named}"))
+        .get::<Ran>()
+        .await?;
+    for ran in ran_it {
+        let mut gone = ran.gone_images.map(|gone| gone.0).unwrap_or_default();
+        if gone.iter().any(|other| other == id) {
+            continue;
+        }
+        gone.push(id.to_owned());
+        update!(Deployment::query().filter(Deployment::id.eq(ran.id)) {
+            images_gone: true,
+            gone_images: Some(Json(gone)),
+        })
+        .await?;
+    }
 
     let fetched_it = Deployment::query()
         .filter(Deployment::server_id.eq(server_id))
@@ -578,12 +602,12 @@ pub async fn forget_image(server_id: Option<u64>, id: &str) -> laravel::Result<(
 /// Every image the service's deployments ran, or fetched before they failed, that the hub hasn't
 /// seen leave its machine.
 pub async fn on_record(service: &Service) -> laravel::Result<BTreeSet<String>> {
-    let images = Deployment::query()
+    let ran = db::table("deployments")
+        .select(["id", "images", "gone_images"])
         .filter(Deployment::service_id.eq(service.id))
         .filter(Deployment::server_id.eq(service.server_id))
         .filter(Deployment::images.is_not_null())
-        .filter(Deployment::images_gone.eq(false))
-        .pluck(Deployment::images)
+        .get::<Ran>()
         .await?;
     let fetched = Deployment::query()
         .filter(Deployment::service_id.eq(service.id))
@@ -593,10 +617,12 @@ pub async fn on_record(service: &Service) -> laravel::Result<BTreeSet<String>> {
         .pluck(Deployment::fetched_images)
         .await?;
 
-    Ok(images
+    Ok(ran
         .into_iter()
-        .flatten()
-        .flat_map(|images| images.0.into_values())
+        .flat_map(|ran| {
+            let gone = ran.gone_images;
+            ran.images.0.into_values().filter(move |id| !is_gone(gone.as_ref(), id))
+        })
         .chain(fetched.into_iter().flatten().flat_map(|images| images.0))
         .collect())
 }
@@ -668,7 +694,7 @@ struct Past {
     status: String,
     changed: Option<bool>,
     images: Option<Json<Images>>,
-    images_gone: bool,
+    gone_images: Option<Json<Vec<String>>>,
     fetched_images: Option<Json<Vec<String>>>,
     server_id: Option<u64>,
     restores_id: Option<u64>,
@@ -697,7 +723,7 @@ pub async fn trim(service: &Service) -> laravel::Result<()> {
             "status",
             "changed",
             "images",
-            "images_gone",
+            "gone_images",
             "fetched_images",
             "server_id",
             "restores_id",
@@ -742,9 +768,10 @@ fn expendable(past: &[Past], server_id: Option<u64>, kept_versions: usize) -> Ve
             .filter_map(|one| one.restores_id),
     );
     let mut findable: BTreeSet<&String> = BTreeSet::new();
-    for one in past.iter().filter(|one| one.server_id == server_id && !one.images_gone) {
+    for one in past.iter().filter(|one| one.server_id == server_id) {
         let mut is_new = false;
         let ran = one.images.iter().flat_map(|images| images.0.values());
+        let ran = ran.filter(|id| !is_gone(one.gone_images.as_ref(), id));
         let fetched = one.fetched_images.iter().flat_map(|images| &images.0);
         for id in ran.chain(fetched) {
             is_new |= findable.insert(id);
@@ -794,9 +821,25 @@ mod tests {
     /// One whose image was removed.
     fn cleaned(id: u64, image: &str) -> Past {
         Past {
-            images_gone: true,
+            gone_images: Some(Json(vec![image.to_owned()])),
             ..good(id, image)
         }
+    }
+
+    #[test]
+    fn a_row_stays_until_the_last_of_its_images_is_gone() {
+        let mut rows: Vec<Past> = (10..20).rev().map(|id| good(id, "c")).collect();
+        rows.push(good(9, "b"));
+        let mut two = cleaned(8, "a");
+        two.images = Some(Json(Images::from([
+            ("web".to_owned(), "a".to_owned()),
+            ("db".to_owned(), "d".to_owned()),
+        ])));
+        rows.push(two);
+        assert!(expendable(&rows, None, 2).is_empty(), "nothing else names the second");
+
+        rows[11].gone_images = Some(Json(vec!["a".to_owned(), "d".to_owned()]));
+        assert_eq!(expendable(&rows, None, 2), [8]);
     }
 
     #[test]
