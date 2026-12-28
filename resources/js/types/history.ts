@@ -28,6 +28,8 @@ export interface DeploymentRow extends Operation {
     images: string[];
     /** Asked to stop, which it does before its next step. */
     cancelling: boolean;
+    /** Its new containers are in service, so it can only be finished. */
+    past_cancelling: boolean;
     /** The service runs what this one deployed. */
     current: boolean;
     /** The deployment this one returned to. */
@@ -37,6 +39,14 @@ export interface DeploymentRow extends Operation {
     has_snapshot: boolean;
     service: { uuid: string; name: string } & Look;
     project: { uuid: string; name: string } & Look;
+}
+
+/** What keeps a deploy from ending. */
+export interface WaitsFor {
+    /** The machine, for the middle of a sentence. */
+    machine: string;
+    /** What its engine said, as a sentence. Null when the machine doesn't answer. */
+    refusal: string | null;
 }
 
 /** A project the deployments can be filtered by. Names repeat. */

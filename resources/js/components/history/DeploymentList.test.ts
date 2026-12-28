@@ -17,6 +17,7 @@ const row = (action: DeploymentRow['action'], trigger: DeploymentRow['trigger'])
     commit: null,
     images: ['wiki:2'],
     cancelling: false,
+    past_cancelling: false,
     current: false,
     restores: null,
     rollback: null,

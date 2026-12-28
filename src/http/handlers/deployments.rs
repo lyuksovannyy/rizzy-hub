@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use hub_ops::compose;
 use laravel::config::Section;
@@ -17,6 +17,7 @@ use crate::support::deploys;
 use crate::support::lists::{ListQuery, Paged, alphabetical, day_of};
 use crate::support::looks::AppIcons;
 use crate::support::rollbacks::{self, Snapshot};
+use crate::support::rollouts::{self, Phase};
 
 const STATUSES: [&str; 6] = ["running", "queued", "waiting", "failed", "cancelled", "succeeded"];
 /// `active` holds whatever is unfinished, so it leads the list.
@@ -137,10 +138,12 @@ pub async fn page(
         .rows::<Row>(Deployment::id, columns())
         .await?;
     let restored = restored(page.rows.iter().filter_map(|row| row.restores_id).collect()).await?;
+    let past_cancelling = past_cancelling(&page.rows).await?;
 
     let app_icons = AppIcons::load().await?;
 
     Ok(page.map(|row| {
+        let is_past_cancelling = past_cancelling.contains(&row.uuid);
         let restores = row.restores_id.and_then(|id| restored.get(&id));
         json!({
             "uuid": row.uuid,
@@ -152,7 +155,8 @@ pub async fn page(
             "finished_at": row.finished_at,
             "commit": row.commit,
             "images": image_tags(row.commit.as_deref(), row.compose.as_deref()),
-            "cancelling": row.cancelling,
+            "cancelling": row.cancelling && !is_past_cancelling,
+            "past_cancelling": is_past_cancelling,
             "current": row.current,
             "has_snapshot": row.has_snapshot,
             "restores": restores.map(|(uuid, created_at)| json!({ "uuid": uuid, "created_at": created_at })),
@@ -257,6 +261,29 @@ fn rollback(row: &Row) -> Option<Value> {
 
     (row.action == "deploy" && row.status == "succeeded" && !row.current)
         .then(|| json!({ "reason": snapshot.refusal() }))
+}
+
+/// The deploys among `rows` whose new containers are in service, so there is only the way forward.
+async fn past_cancelling(rows: &[Row]) -> laravel::Result<HashSet<Uuid>> {
+    let active: Vec<Uuid> = rows
+        .iter()
+        .filter(|row| row.action == "deploy" && row.status == "running")
+        .map(|row| row.uuid)
+        .collect();
+    if active.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let held = Deployment::query()
+        .filter(Deployment::uuid.is_in(active))
+        .filter(Deployment::held.is_not_null())
+        .get()
+        .await?;
+
+    Ok(held
+        .into_iter()
+        .filter(|deployment| rollouts::held(deployment).is_some_and(|held| held.phase == Phase::Commit))
+        .map(|deployment| deployment.uuid)
+        .collect())
 }
 
 /// The deployments that rollbacks returned to, by ID.

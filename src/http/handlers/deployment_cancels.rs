@@ -17,6 +17,14 @@ pub async fn store(mut deployment: Deployment) -> laravel::Result<Redirect> {
             "toast",
             "Cancelling. The step that runs now is finished first. If it was the last one, the deploy ends as usual.",
         )?,
+        Cancellation::AskedOfWaiting => inertia::flash(
+            "toast",
+            "Cancelling. The hub undoes the deploy as soon as it can go on with its machine.",
+        )?,
+        Cancellation::Finishing => inertia::flash(
+            "error",
+            "Too late to cancel: the new containers are in service, and the hub only finishes the deploy.",
+        )?,
         Cancellation::TooLate => inertia::flash("error", "Too late to cancel: the deploy has already ended.")?,
     }
 

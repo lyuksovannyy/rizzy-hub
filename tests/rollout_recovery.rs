@@ -1,11 +1,12 @@
 //! Deploys that lose the hub or their machine on the way, against a stand-in for `podman`.
 
 use app::models::{Backup, BackupCopy, Deployment, Notification, S3Destination, Server, Service};
-use app::support::deploys::{self, Action};
+use app::support::deploys::{self, Action, Cancellation};
 use app::support::rollouts::{self, Phase};
 use app::support::{operations, restores, rollbacks, rollout_recovery};
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
+use serde_json::json;
 
 mod wiki;
 
@@ -56,6 +57,17 @@ enum Command {
 /// Starts this operation and takes its hub away once it gives the first command that begins with
 /// `at`, where `APP` is the service's name.
 async fn cut_off(wiki: &Wiki, to: Option<&Deployment>, at: &str, command: Command) -> laravel::Result<Deployment> {
+    cut_off_after(wiki, to, at, command, async |_| Ok(())).await
+}
+
+/// The same, with something that happens during that command, before the hub is gone.
+async fn cut_off_after(
+    wiki: &Wiki,
+    to: Option<&Deployment>,
+    at: &str,
+    command: Command,
+    meanwhile: impl AsyncFnOnce(Deployment) -> laravel::Result<()>,
+) -> laravel::Result<Deployment> {
     let at = at.replace("APP", &wiki.service.app_name);
     let queued = create!(Deployment {
         service: &wiki.service,
@@ -72,6 +84,7 @@ async fn cut_off(wiki: &Wiki, to: Option<&Deployment>, at: &str, command: Comman
     wiki.put("hold", &format!("^{at}"));
     let running = laravel::task::spawn(deploys::running(queued.id, Action::Deploy, wiki.hub()));
     until(async || Ok(wiki.calls()[before..].iter().any(|call| call.starts_with(&at)))).await?;
+    meanwhile(Deployment::find_or_fail(queued.id).await?).await?;
     abandoned_by_its_hub(queued.id).await?;
     if command == Command::NeverHappens {
         wiki.put("fail", &format!("^{at}"));
@@ -336,7 +349,10 @@ async fn waited_for(app: &Application, at: &str, command: Command, expected: Pha
         .assert_ok()
         .assert_inertia()
         .equals("activity.deploying", true)
-        .equals("activity.waits_for", "this machine");
+        .equals(
+            "activity.waits_for",
+            json!({ "machine": "this machine", "refusal": null }),
+        );
 
     app.travel(1.hours());
     for _ in 0..3 {
@@ -440,6 +456,184 @@ async fn a_deploy_cut_off_before_any_container_leaves_the_service_as_it_was(app:
     Ok(())
 }
 
+#[laravel::test(app = crate::hub)]
+async fn a_deploy_cut_off_after_many_that_changed_nothing_leaves_the_service_running(
+    app: Application,
+) -> laravel::Result<()> {
+    let wiki = installed(&app).await?;
+    for _ in 0..11 {
+        let unchanged = wiki.deploy().await?;
+        assert_eq!(unchanged.changed, Some(false), "{}", log(&unchanged));
+    }
+    let cut = cut_off(&wiki, None, "pull", Command::NeverHappens).await?;
+
+    deploys::recover().await?;
+
+    let ended = Deployment::find_or_fail(cut.id).await?;
+    assert_eq!(ended.status, "failed");
+    assert!(log(&ended).contains("what ran before still runs"), "{}", log(&ended));
+    assert_eq!(wiki.service().await?.status, "running");
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_deploy_after_a_restore_that_is_cut_off_has_failed(app: Application) -> laravel::Result<()> {
+    let wiki = installed(&app).await?;
+    wiki.forget("web");
+    wiki.forget("db");
+    create!(Deployment {
+        service: &wiki.service,
+        action: "restore",
+        status: "succeeded",
+        changed: Some(true),
+        finished_at: laravel::now(),
+    })
+    .await?;
+    let cut = cut_off(&wiki, None, "pull", Command::NeverHappens).await?;
+
+    deploys::recover().await?;
+
+    let ended = Deployment::find_or_fail(cut.id).await?;
+    assert_eq!(ended.status, "failed");
+    assert!(log(&ended).contains("None of its containers runs"), "{}", log(&ended));
+    assert_eq!(wiki.service().await?.status, "failed", "nobody stopped it");
+
+    Ok(())
+}
+
+async fn failures_told() -> laravel::Result<u64> {
+    Notification::query()
+        .filter(Notification::title.eq("Wiki: deploy failed"))
+        .count()
+        .await
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_cancelled_deploy_that_is_cut_off_ends_as_cancelled(app: Application) -> laravel::Result<()> {
+    let wiki = installed(&app).await?;
+    let old = standing(&wiki);
+
+    for at in ["pull", "create --name next.APP-web", "start next.APP-web"] {
+        wiki.image("web");
+        let cut = cut_off_after(&wiki, None, at, Command::NeverHappens, async |mut deployment| {
+            assert_eq!(deploys::cancel(&mut deployment).await?, Cancellation::Asked);
+            Ok(())
+        })
+        .await?;
+        deploys::recover().await?;
+        let ended = tended(&app, &wiki, cut.id).await?;
+
+        assert_eq!(ended.status, "cancelled", "{at}: {}", log(&ended));
+        assert_eq!(standing(&wiki), old, "{at}");
+        assert_eq!(wiki.containers(), ["db", "web"], "{at}");
+        assert_eq!(wiki.service().await?.status, "running", "{at}");
+    }
+    assert_eq!(failures_told().await?, 0);
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_deploy_cancelled_while_its_machine_is_silent_ends_as_cancelled(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let wiki = installed(&app).await?;
+    let old = standing(&wiki);
+    wiki.image("web");
+    let cut = cut_off(&wiki, None, "start next.APP-web", Command::StillHappens).await?;
+    wiki.put("fail", ".");
+    tried(&app, cut.id).await?;
+
+    wiki.post(&session, &format!("/deployments/{}/cancels", cut.uuid)).await;
+    assert_eq!(
+        tried(&app, cut.id).await?.status,
+        "running",
+        "its machine is still silent"
+    );
+    wiki.take("fail");
+    let ended = tended(&app, &wiki, cut.id).await?;
+
+    assert_eq!(ended.status, "cancelled", "{}", log(&ended));
+    assert_eq!(standing(&wiki), old);
+    assert_eq!(wiki.service().await?.status, "running");
+    assert_eq!(failures_told().await?, 0);
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_deploy_in_its_commit_is_past_cancelling(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let wiki = installed(&app).await?;
+    let web = wiki.image("web");
+    let cut = cut_off(&wiki, None, "rm --force --volumes APP-web", Command::NeverHappens).await?;
+
+    wiki.post(&session, &format!("/deployments/{}/cancels", cut.uuid)).await;
+
+    let row = Deployment::find_or_fail(cut.id).await?;
+    assert!(row.cancel_requested_at.is_none());
+    app.get(format!("/services/{}?tab=deployments", wiki.service.uuid))
+        .with_cookies_from(&session)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("deployments.rows.0.past_cancelling", true)
+        .equals("deployments.rows.1.past_cancelling", false);
+    let ended = tended(&app, &wiki, cut.id).await?;
+    assert_eq!(ended.status, "succeeded", "{}", log(&ended));
+    assert_eq!(wiki.runs("web"), Some(web));
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn an_engine_that_refuses_is_not_called_silent(app: Application) -> laravel::Result<()> {
+    let wiki = installed(&app).await?;
+    let waits_for = async || rollout_recovery::waits_for(&wiki.service().await?).await;
+    wiki.image("web");
+    let cut = cut_off(&wiki, None, "rm --force --volumes APP-web", Command::NeverHappens).await?;
+    wiki.put("fail", "^rm --force --volumes .*-web");
+
+    let row = tried(&app, cut.id).await?;
+    assert!(log(&row).contains("did not let the hub finish this"), "{}", log(&row));
+    let refused = waits_for().await?.expect("it waits");
+    assert_eq!(refused.machine, "this machine");
+    assert!(
+        refused
+            .refusal
+            .is_some_and(|refusal| refusal.contains("refused by the test"))
+    );
+    app.travel(1.hours());
+    tried(&app, cut.id).await?;
+    until(async || {
+        let title = Notification::title.eq("Wiki: a deploy can't end, this machine refuses");
+        Notification::query().filter(title).exists().await
+    })
+    .await?;
+
+    wiki.put("fail", ".");
+    tried(&app, cut.id).await?;
+    let silent = waits_for().await?.expect("it waits");
+    assert_eq!(silent.refusal, None);
+    wiki.take("fail");
+    assert_eq!(tended(&app, &wiki, cut.id).await?.status, "succeeded");
+    assert!(waits_for().await?.is_none());
+
+    // One that stopped nothing ends after an hour, and says why.
+    wiki.image("web");
+    let cut = cut_off(&wiki, None, "create --name next.APP-web", Command::StillHappens).await?;
+    wiki.put("fail", "^rm\n^inspect");
+    tried(&app, cut.id).await?;
+    app.travel(1.hours());
+    app.tick("cut-off-rollouts").await?;
+    let ended = wiki.ended(cut.id).await?;
+    let log = log(&ended);
+    assert!(log.contains("did not let the hub undo this for an hour"), "{log}");
+    assert!(!log.contains("did not answer"), "{log}");
+
+    Ok(())
+}
+
 /// A service in the middle of a switch whose machine has been silent since, with a push behind it.
 async fn waiting_for_its_machine(app: &Application, wiki: &Wiki) -> laravel::Result<(Deployment, Deployment)> {
     wiki.image("web");
@@ -479,14 +673,12 @@ async fn a_service_leaves_a_machine_that_is_gone_for_good(app: Application) -> l
         username: "egor",
     })
     .await?;
-    let wiki = installed(&app).await?;
-    let (stuck, push) = waiting_for_its_machine(&app, &wiki).await?;
     let backup = create!(Backup {
         service: &wiki.service,
         prefix: "wiki",
         trigger: "manual",
         status: "succeeded",
-        volumes: "data",
+        volumes: format!("{}_data", wiki.service.app_name),
     })
     .await?;
     let restore = async |server: String| {
@@ -512,13 +704,7 @@ async fn a_service_leaves_a_machine_that_is_gone_for_good(app: Application) -> l
     assert!(log(&given_up).contains("Given up: the service was restored on another machine."));
     assert_eq!(Deployment::find_or_fail(push.id).await?.status, "cancelled");
     assert_eq!(wiki.calls().len(), calls, "the machine is not asked");
-    assert_eq!(
-        Notification::query()
-            .filter(Notification::title.eq("Wiki: deploy failed"))
-            .count()
-            .await?,
-        0
-    );
+    assert_eq!(failures_told().await?, 0);
 
     Ok(())
 }

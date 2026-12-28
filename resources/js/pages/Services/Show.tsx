@@ -36,7 +36,7 @@ import type { ComposeBlock } from '@/types/compose';
 import type { Seen } from '@/types/health';
 import type { BackupPlan } from '@/types/backups';
 import type { ThisMachine } from '@/types/inventories';
-import type { BackupRow, DeploymentRow, LatestDeployment, Paged } from '@/types/history';
+import type { BackupRow, DeploymentRow, LatestDeployment, Paged, WaitsFor } from '@/types/history';
 
 export default function ServiceShow({
     service,
@@ -91,8 +91,7 @@ export default function ServiceShow({
         deploying: boolean;
         backing_up: boolean;
         finishing: boolean;
-        /** The machine a deploy can't end without, once that has not answered. */
-        waits_for: string | null;
+        waits_for: WaitsFor | null;
     };
     latest_deployment: LatestDeployment | null;
     deployments: Paged<DeploymentRow>;
@@ -109,13 +108,15 @@ export default function ServiceShow({
     containers?: ContainersAnswer;
 }) {
     const waitsFor = activity.waits_for;
-    const busyReason = waitsFor
-        ? `A deploy waits for ${waitsFor}. The hub finishes or undoes it as soon as the machine answers. If it is gone for good, restore a backup on another one, or remove the service from the hub.`
-        : activity.deploying
-          ? 'A deployment is running. Deploy, Stop, backups and Remove return when it finishes.'
-          : activity.backing_up
-            ? 'A backup or restore is running. Deploy, Stop, backups and Remove return when it finishes.'
-            : null;
+    const busyReason = waitsFor?.refusal
+        ? `A deploy can't end, because ${waitsFor.machine} refuses: ${waitsFor.refusal} Clear that on the machine. The hub tries again every minute.`
+        : waitsFor
+          ? `A deploy waits for ${waitsFor.machine}. The hub finishes or undoes it as soon as the machine answers. If it is gone for good, restore a backup on another one, or remove the service from the hub.`
+          : activity.deploying
+            ? 'A deployment is running. Deploy, Stop, backups and Remove return when it finishes.'
+            : activity.backing_up
+              ? 'A backup or restore is running. Deploy, Stop, backups and Remove return when it finishes.'
+              : null;
     useFollow(busyReason !== null || activity.finishing, [
         'service',
         'env',
@@ -349,9 +350,11 @@ export default function ServiceShow({
                                     <input type="hidden" name="forget" value="1" />
                                     <p className="text-sm text-fg-muted">
                                         The service is only removed from the hub, because{' '}
-                                        <Breakable>{waitsFor}</Breakable> does not answer. Its containers and volumes
-                                        stay on the machine.
+                                        <Breakable>{waitsFor.machine}</Breakable>{' '}
+                                        {waitsFor.refusal ? 'refuses to end its deploy' : 'does not answer'}. Its
+                                        containers and volumes stay on the machine.
                                     </p>
+                                    {waitsFor.refusal && <Reason>{waitsFor.refusal}</Reason>}
                                 </>
                             ) : (
                                 <>

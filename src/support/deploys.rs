@@ -37,6 +37,9 @@ const MAX_LOG: usize = 256 * 1024;
 /// How much of the log of a container that didn't stay up a deploy's own log keeps.
 pub(crate) const LAST_LINES: u32 = 10;
 
+/// Said of a deploy that somebody had cancelled when its hub died.
+pub(crate) const CANCELLED: &str = "Cancelled. The hub restarted before it had stopped.";
+
 const NOT_AFTER_FAILED_RESTORE: &str =
     "The restore before this deploy failed, so it did not start. Check the service's data, then deploy again.";
 
@@ -249,6 +252,10 @@ pub enum Cancellation {
     Ended,
     /// It stops before its next step.
     Asked,
+    /// It can't go on without its machine, and is undone once it can.
+    AskedOfWaiting,
+    /// Its new containers are in service, and there is no way back.
+    Finishing,
     /// It had already ended.
     TooLate,
 }
@@ -257,8 +264,12 @@ pub enum Cancellation {
 /// cut off, because what it leaves behind would be anyone's guess.
 pub async fn cancel(deployment: &mut Deployment) -> laravel::Result<Cancellation> {
     deployment.refresh().await?;
+    let held = rollouts::held(deployment);
+    if held.as_ref().is_some_and(|held| held.phase == Phase::Commit) {
+        return Ok(Cancellation::Finishing);
+    }
     // One that waits follows something that still has the containers and decides about them...
-    let is_down = deployment.status == "queued" && left_by_the_last(deployment).await? == Left::Down;
+    let is_down = deployment.status == "queued" && left_by_the_last(deployment).await?.is_down();
     let row = || {
         Deployment::query()
             .filter(Deployment::id.eq(deployment.id))
@@ -269,7 +280,7 @@ pub async fn cancel(deployment: &mut Deployment) -> laravel::Result<Cancellation
 
     let (reason, status) = match is_down {
         true => (
-            format!("Cancelled before it started. {}", Left::Down.words()),
+            format!("Cancelled before it started. {}", Left::Stopped.words()),
             Some("stopped"),
         ),
         false => ("Cancelled before it started.".to_owned(), None),
@@ -285,6 +296,7 @@ pub async fn cancel(deployment: &mut Deployment) -> laravel::Result<Cancellation
 
     Ok(match asked {
         0 => Cancellation::TooLate,
+        _ if held.is_some_and(|held| held.since.is_some()) => Cancellation::AskedOfWaiting,
         _ => Cancellation::Asked,
     })
 }
@@ -293,29 +305,35 @@ pub async fn cancel(deployment: &mut Deployment) -> laravel::Result<Cancellation
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Left {
     Running,
-    /// Stopped by hand, or taken away by a restore.
-    Down,
+    Stopped,
+    /// A restore took the containers away, for its deploy to make them again.
+    TakenAway,
     Unknown,
 }
 
 impl Left {
+    fn is_down(self) -> bool {
+        matches!(self, Left::Stopped | Left::TakenAway)
+    }
+
     pub(crate) fn words(self) -> &'static str {
         match self {
             Left::Running => rollouts::STILL_RUNS,
-            Left::Down => "None of its containers runs. Deploy it to start them.",
+            Left::Stopped | Left::TakenAway => "None of its containers runs. Deploy it to start them.",
             Left::Unknown => rollouts::UNTOUCHED,
         }
     }
 }
 
-/// How the last operation that got to the service's containers left them. A restore takes them
+/// How the last operation that got to the service's containers left them. A deploy that succeeded says
+/// so even when it changed nothing: `rollbacks::trim` may have kept no older one. A restore takes them
 /// away and leaves the service's status to the deploy that follows it.
 pub(crate) async fn left_by_the_last(deployment: &Deployment) -> laravel::Result<Left> {
     let last = Deployment::query()
         .filter(Deployment::service_id.eq(deployment.service_id))
         .filter(Deployment::id.ne(deployment.id))
         .filter(Deployment::status.is_not_in(ACTIVE))
-        .filter(Deployment::changed.is_null() | Deployment::changed.eq(true))
+        .filter(Deployment::status.eq("succeeded") | Deployment::changed.is_null() | Deployment::changed.eq(true))
         .order_by(Deployment::id.desc())
         .first()
         .await?;
@@ -323,7 +341,8 @@ pub(crate) async fn left_by_the_last(deployment: &Deployment) -> laravel::Result
     Ok(
         match last.as_ref().map(|last| (last.action.as_str(), last.status.as_str())) {
             Some(("deploy", "succeeded")) => Left::Running,
-            Some(("stop" | "restore", "succeeded")) => Left::Down,
+            Some(("stop", "succeeded")) => Left::Stopped,
+            Some(("restore", "succeeded")) => Left::TakenAway,
             _ => Left::Unknown,
         },
     )
@@ -648,15 +667,20 @@ pub async fn give_up(mut deployment: Deployment) -> laravel::Result<bool> {
     }
 
     let left = left_by_the_last(&deployment).await?;
-    let end = End::Failed {
-        reason: CUT_OFF.to_owned(),
-        left: left.words().to_owned(),
-        still_runs: left == Left::Running,
+    let is_cancelled = deployment.cancel_requested_at.is_some();
+    let end = match is_cancelled {
+        true => End::Cancelled(sentences(CANCELLED, left.words())),
+        false => End::Failed {
+            reason: CUT_OFF.to_owned(),
+            left: left.words().to_owned(),
+            still_runs: left == Left::Running,
+        },
     };
     let status = match left {
         Left::Running => "running",
-        Left::Down => "stopped",
-        Left::Unknown => "failed",
+        Left::Stopped => "stopped",
+        Left::TakenAway if is_cancelled => "stopped",
+        Left::TakenAway | Left::Unknown => "failed",
     };
 
     record_end(as_seen, &mut deployment, Ending::with_status(end, Some(status)), log).await
@@ -1034,9 +1058,9 @@ async fn call_off(
     let left = left_by_the_last(deployment).await?;
     let before = progress.status_before.as_str();
     let status = match (left, progress.cancelled) {
-        (Left::Down, true) => "stopped".to_owned(),
-        // A restore took the containers away...
-        (Left::Down, false) if before != "stopped" => "failed".to_owned(),
+        (Left::Stopped | Left::TakenAway, true) => "stopped".to_owned(),
+        (Left::TakenAway, false) => "failed".to_owned(),
+        (Left::Stopped, false) if before != "stopped" => "failed".to_owned(),
         (_, true) if before == "new" => before.to_owned(),
         _ => rollouts::status_after(before, false),
     };

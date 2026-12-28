@@ -7,6 +7,7 @@
 use laravel::model::update;
 use laravel::task;
 use laravel::time::{Timestamp, ToSpan};
+use serde::Serialize;
 
 use crate::config::hub::Hub;
 use crate::models::{Deployment, Service};
@@ -111,6 +112,16 @@ async fn finish_or_undo(mut deployment: Deployment, was_let_go: bool, hub: &Hub)
         log.push_str("▸ The hub stopped here and goes on now\n");
     }
 
+    if deployment.cancel_requested_at.is_some() && held.phase != Phase::Commit && !held.cancelled {
+        let reason = match &held.reason {
+            Some(failure) => format!("Cancelled. It had failed before that: {failure}"),
+            None => deploys::CANCELLED.to_owned(),
+        };
+        if rollouts::call_off(&mut deployment, &reason, true).await.is_err() {
+            return Ok(());
+        }
+    }
+
     let way = match held.phase {
         Phase::Prepare | Phase::Switch => Box::pin(rollouts::undo(hub, &mut deployment, log)).await?,
         Phase::Commit => Box::pin(rollouts::settle(hub, &mut deployment, log)).await?,
@@ -163,7 +174,7 @@ async fn wait_longer(deployment: &mut Deployment) -> laravel::Result<()> {
     })
     .await?;
     if told == 1 {
-        notifications::send(waits(&service, &machine)).await?;
+        notifications::send(waits(&service, &machine, held.refusal.as_deref())).await?;
     }
 
     Ok(())
@@ -171,8 +182,12 @@ async fn wait_longer(deployment: &mut Deployment) -> laravel::Result<()> {
 
 async fn give_up(deployment: &mut Deployment, held: Held, machine: &str) -> laravel::Result<()> {
     let mut log = deployment.log.clone().unwrap_or_default();
+    let why = match &held.refusal {
+        Some(refusal) => format!("{machine} did not let the hub undo this for an hour: {refusal}"),
+        None => format!("{machine} did not answer for an hour."),
+    };
     log.push_str(&format!(
-        "! {machine} did not answer for an hour. The next deploy removes the containers this one made.\n"
+        "! {why} The next deploy removes the containers this one made.\n"
     ));
     let reason = held.reason.unwrap_or_else(|| CUT_OFF.to_owned());
     let ending = Ending {
@@ -200,17 +215,31 @@ fn in_a_sentence(machine: &str) -> &str {
     }
 }
 
-fn waits(service: &Service, machine: &str) -> Message {
+fn waits(service: &Service, machine: &str, refusal: Option<&str>) -> Message {
     let machine = in_a_sentence(machine);
+    let (title, body) = match refusal {
+        Some(refusal) => (
+            format!("{}: a deploy can't end, {machine} refuses", service.name),
+            format!(
+                "{refusal} Clear that on the machine: it answers, but its engine refuses what the hub needs to end \
+                 the deploy. The hub tries again every minute."
+            ),
+        ),
+        None => (
+            format!("{}: a deploy waits for {machine}", service.name),
+            format!(
+                "The hub can't finish or undo it without {machine} and tries again every minute. If the machine is \
+                 gone for good, restore a backup of the service on another one, or remove the service from the hub \
+                 only."
+            ),
+        ),
+    };
 
     Message {
         kind: Kind::Deploys,
         status: "needs-attention",
-        title: format!("{}: a deploy waits for {machine}", service.name),
-        body: Some(format!(
-            "The hub can't finish or undo it without {machine} and tries again every minute. If the machine is \
-             gone for good, restore a backup of the service on another one, or remove the service from the hub only."
-        )),
+        title,
+        body: Some(body),
         path: Some(format!("/services/{}?tab=deployments", service.uuid)),
     }
 }
@@ -230,12 +259,40 @@ async fn stuck(service: &Service) -> laravel::Result<Option<(Deployment, Held)>>
     }))
 }
 
-/// The machine a deploy of the service waits for, for the middle of a sentence on its page.
-pub async fn waits_for(service: &Service) -> laravel::Result<Option<String>> {
-    Ok(match stuck(service).await? {
-        Some(_) => Some(in_a_sentence(&rollouts::machine_of(service).await?).to_owned()),
-        None => None,
-    })
+/// What a deploy of a service can't go on without.
+#[derive(Debug, Serialize)]
+pub struct WaitsFor {
+    /// For the middle of a sentence.
+    pub machine: String,
+    /// What its engine said. `None` when the machine doesn't answer.
+    pub refusal: Option<String>,
+}
+
+/// The machine a deploy of the service waits for, unless something else goes on with the service: a
+/// restore on another machine.
+pub async fn waits_for(service: &Service) -> laravel::Result<Option<WaitsFor>> {
+    let Some((deployment, held)) = stuck(service).await? else {
+        return Ok(None);
+    };
+    let is_leaving = Deployment::query()
+        .filter(Deployment::service_id.eq(service.id))
+        .filter(Deployment::id.ne(deployment.id))
+        .filter(Deployment::status.is_in(["queued", "running"]))
+        .exists()
+        .await?;
+    if is_leaving {
+        return Ok(None);
+    }
+
+    Ok(Some(WaitsFor {
+        machine: in_a_sentence(&rollouts::machine_of(service).await?).to_owned(),
+        refusal: held.refusal,
+    }))
+}
+
+/// The ID of the service's deploy that `abandon` would end.
+pub(crate) async fn stuck_id(service: &Service) -> laravel::Result<Option<u64>> {
+    Ok(stuck(service).await?.map(|(deployment, _)| deployment.id))
 }
 
 /// Ends a deploy that waits for its machine, and whatever waits behind it, without touching the

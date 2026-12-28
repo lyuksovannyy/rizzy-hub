@@ -106,11 +106,11 @@ export function actionsOf(
     onRollBack: (row: DeploymentRow) => void,
 ): RowActions {
     if (isActive(row.status)) {
-        if (row.action !== 'deploy') return {};
+        if (row.action !== 'deploy' || row.past_cancelling) return {};
         return {
             primary: {
                 label: row.trigger === 'rollback' ? 'Cancel rollback' : 'Cancel deploy',
-                reason: row.cancelling ? 'It stops once the step that runs now is done.' : null,
+                reason: row.cancelling ? 'It stops after the step that runs now, or once its machine lets it.' : null,
                 onSelect: () =>
                     router.post(`/deployments/${row.uuid}/cancels`, {}, { preserveScroll: true, async: true }),
             },

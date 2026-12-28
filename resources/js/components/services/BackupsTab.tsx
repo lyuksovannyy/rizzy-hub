@@ -21,7 +21,7 @@ import { formatTime } from '@/lib/time';
 import { cn } from '@/lib/utils';
 import type { Project, ProjectService, Server } from '@/types';
 import type { BackupPlan } from '@/types/backups';
-import type { BackupRow, Paged } from '@/types/history';
+import type { BackupRow, Paged, WaitsFor } from '@/types/history';
 
 const groupings = [byDay<BackupRow>()];
 const copies = (backup: BackupRow) => ({
@@ -52,18 +52,19 @@ export default function BackupsTab({
     server: Server | null;
     servers: Server[];
     busy: string | null;
-    /** The service's machine, when a deploy can't end because that is silent. Only another one can have it then. */
-    waitsFor: string | null;
+    /** The service's machine, when a deploy can't end because of it. Only another one can have it then. */
+    waitsFor: WaitsFor | null;
 }) {
     const [restoring, setRestoring] = useState<BackupRow | null>(null);
     const chosen = useLast(restoring);
     const none = destinations.length === 0;
     const own = server?.uuid ?? 'local';
+    const stuck = waitsFor && (waitsFor.refusal ? 'refuses to end a deploy' : 'does not answer');
     const places = [{ uuid: 'local', name: 'This machine', status: 'ready' }, ...servers].map(
         ({ uuid, name, status }) => {
             // The service's own server stays open whatever its last check said, or the dialog would
             // start on a choice nobody can send.
-            const problem = uuid !== own ? notReady(status) : waitsFor ? 'does not answer' : null;
+            const problem = uuid !== own ? notReady(status) : stuck;
             return { value: uuid, label: problem ? `${name}, ${problem}` : name, disabled: problem !== null };
         },
     );
@@ -72,7 +73,7 @@ export default function BackupsTab({
         ? busy
         : start
           ? null
-          : `There is no other machine to restore on, and ${waitsFor} does not answer.`;
+          : `There is no other machine to restore on, and ${waitsFor.machine} ${stuck}.`;
     const blocked = none ? 'Add an S3 destination first.' : plan.nothing;
 
     return (

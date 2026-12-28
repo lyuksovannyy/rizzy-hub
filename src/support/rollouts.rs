@@ -66,6 +66,9 @@ pub struct Held {
     /// Since when the way out can't go on, because the machine is silent or refuses.
     #[serde(default)]
     pub since: Option<Timestamp>,
+    /// What the engine said, when the machine answers and refuses. `None` while it is silent.
+    #[serde(default)]
+    pub refusal: Option<String>,
     /// The containers that stop for a new one, as they were, in the order they come back.
     #[serde(default)]
     pub old: Vec<Old>,
@@ -248,6 +251,7 @@ pub(crate) async fn roll_out(
         cancelled: false,
         told: false,
         since: None,
+        refusal: None,
         old: Vec::new(),
         new: Vec::new(),
         remove: plan.dropped.clone(),
@@ -1195,6 +1199,10 @@ async fn let_go(deployment: &Deployment, service: &Service, log: String, stuck: 
         return Ok(Way::Lost);
     };
     let machine = machine_of(service).await?;
+    held.refusal = match &stuck {
+        Stuck::Refused(error) => Some(deploys::sentences(error, "")),
+        _ => None,
+    };
     let (error, line) = match stuck {
         Stuck::Lost => return Ok(Way::Lost),
         Stuck::Machine(error) => (

@@ -434,20 +434,20 @@ async fn a_cancelled_deploy_whose_step_fails_is_cancelled_and_quiet(app: Applica
 async fn a_cancel_counts_until_the_old_containers_go(app: Application) -> laravel::Result<()> {
     let wiki = Wiki::new(&app).await?;
     let (_, web) = wiki.release("one").await?;
-    let cancelled_during = async |step: &str| -> laravel::Result<Deployment> {
+    let cancelled_during = async |step: &str, answer: deploys::Cancellation| -> laravel::Result<Deployment> {
         wiki.put("hold", step);
         let before = wiki.calls().len();
         let mut deployment = deploys::start(&wiki.service().await?, Action::Deploy, wiki.hub()).await?;
         let is_held = |call: &String| call.starts_with(step.trim_start_matches('^'));
         until(async || Ok(wiki.calls()[before..].iter().any(is_held))).await?;
-        assert_eq!(deploys::cancel(&mut deployment).await?, deploys::Cancellation::Asked);
+        assert_eq!(deploys::cancel(&mut deployment).await?, answer);
         wiki.take("hold");
         wiki.ended(deployment.id).await
     };
 
     // The last container starts...
     wiki.save("two").await?;
-    let deployment = cancelled_during("^start next").await?;
+    let deployment = cancelled_during("^start next", deploys::Cancellation::Asked).await?;
     assert_eq!(deployment.status, "cancelled");
     let log = deployment.log.unwrap_or_default();
     assert!(
@@ -459,7 +459,7 @@ async fn a_cancel_counts_until_the_old_containers_go(app: Application) -> larave
 
     // ...and the old one is gone already.
     let newer = wiki.save("three").await?;
-    let mut deployment = cancelled_during("^rename").await?;
+    let mut deployment = cancelled_during("^rename", deploys::Cancellation::Finishing).await?;
     assert_eq!(deployment.status, "succeeded", "{:?}", deployment.log);
     assert_eq!(wiki.runs("web"), Some(newer));
     assert_eq!(deploys::cancel(&mut deployment).await?, deploys::Cancellation::TooLate);
