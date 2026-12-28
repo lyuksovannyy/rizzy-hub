@@ -144,19 +144,23 @@ function Caption({ children, className }: { children: ReactNode; className?: str
 function HoverButton({
     label,
     icon,
+    pressed,
     onClick,
 }: {
     label: string;
     icon: IconName;
+    /** For one that switches something on; it stays in view while that is on. */
+    pressed?: boolean;
     onClick: (button: HTMLElement) => void;
 }) {
     return (
         <button
             type="button"
             aria-label={label}
+            aria-pressed={pressed}
             title={label}
             onClick={(event) => onClick(event.currentTarget)}
-            className="tap size-7.5 justify-center rounded-lg text-fg-muted opacity-0 group-focus-within/card:opacity-100 group-hover/card:opacity-100 hover:bg-hover hover:text-fg focus-visible:opacity-100 pointer-coarse:opacity-100"
+            className="tap size-7.5 justify-center rounded-lg text-fg-muted opacity-0 aria-pressed:bg-surface-2 aria-pressed:text-fg aria-pressed:opacity-100 group-focus-within/card:opacity-100 group-hover/card:opacity-100 hover:bg-hover hover:text-fg focus-visible:opacity-100 pointer-coarse:opacity-100"
         >
             <Icon name={icon} size={16} />
         </button>
@@ -459,19 +463,36 @@ function Favicon({ bookmark, small = false }: { bookmark: Pick<Bookmark, 'title'
     );
 }
 
-/** Opens a hub path in place and other sites as a normal link. */
+/** Opens a hub path in place and other sites as a normal link. While bookmarks are edited it opens its menu. */
 function BookmarkLink({
     bookmark,
     className,
     onContextMenu,
+    onEdit,
     children,
 }: {
     bookmark: Bookmark;
     className: string;
     onContextMenu?: (event: React.MouseEvent) => void;
+    onEdit?: (button: HTMLElement) => void;
     children: ReactNode;
 }) {
     const title = bookmark.title ? `${bookmark.title}\n${bookmark.url}` : bookmark.url;
+    if (onEdit) {
+        return (
+            <button
+                type="button"
+                title={title}
+                aria-label={`Edit ${nameOf(bookmark)}`}
+                aria-haspopup="menu"
+                className={cn(className, editedClass, 'text-left')}
+                onClick={(event) => onEdit(event.currentTarget)}
+                onContextMenu={onContextMenu}
+            >
+                {children}
+            </button>
+        );
+    }
     return isPanelLink(bookmark.url) ? (
         <Link
             href={bookmark.url}
@@ -495,11 +516,10 @@ function BookmarkLink({
     );
 }
 
-type BookmarkMenu =
-    | { anchor: MenuAnchor; bookmark: Bookmark }
-    | { anchor: MenuAnchor; group: string }
-    /** Every bookmark to choose from, for a finger or a keyboard without a menu key. */
-    | { anchor: HTMLElement; all: true };
+/** What a press changes while bookmarks are edited, instead of opening it. */
+const editedClass = 'ring-1 ring-line-strong ring-inset';
+
+type BookmarkMenu = { anchor: MenuAnchor; bookmark: Bookmark } | { anchor: MenuAnchor; group: string };
 
 export function BookmarksWidget({
     bookmarks,
@@ -519,6 +539,8 @@ export function BookmarksWidget({
     const [dialog, setDialog] = useState<{ bookmark: Bookmark | null; group?: string } | null>(null);
     const [renaming, setRenaming] = useState<string | null>(null);
     const [menu, setMenu] = useState<BookmarkMenu | null>(null);
+    /** For a finger or a keyboard without a menu key: a press on a bookmark or a group opens its menu. */
+    const [isChanging, setIsChanging] = useState(false);
     const shown = bookmarks.filter((b) =>
         source === 'panel' ? isPanelLink(b.url) : source === 'sites' ? !isPanelLink(b.url) : true,
     );
@@ -552,20 +574,6 @@ export function BookmarksWidget({
     const menuEntries = (): MenuEntry[] => {
         if (!menu) {
             return [];
-        }
-        if ('all' in menu) {
-            const { anchor } = menu;
-            // The next menu opens once this one has closed.
-            const next = (bookmark: Bookmark) => setTimeout(() => setMenu({ anchor, bookmark }));
-            return groups.flatMap(([group, items]) => [
-                { type: 'note', label: group },
-                ...items.map((bookmark): MenuEntry => ({
-                    type: 'item',
-                    label: nameOf(bookmark),
-                    icon: 'bookmark',
-                    onSelect: () => next(bookmark),
-                })),
-            ]);
         }
         if ('bookmark' in menu) {
             const bookmark = menu.bookmark;
@@ -612,13 +620,33 @@ export function BookmarksWidget({
         ];
     };
 
+    const isEditing = editable && isChanging && shown.length > 0;
+    const onEdit = (bookmark: Bookmark) =>
+        isEditing ? (button: HTMLElement) => setMenu({ anchor: button, bookmark }) : undefined;
+    const groupName = (group: string, className?: string) =>
+        isEditing ? (
+            <button
+                type="button"
+                aria-label={`Edit the group ${group}`}
+                aria-haspopup="menu"
+                className={cn('tap px-2 py-0.5 text-left hover:bg-hover', editedClass, className)}
+                onClick={(event) => setMenu({ anchor: event.currentTarget, group })}
+                onContextMenu={opens({ group })}
+            >
+                <span className="truncate">{group}</span>
+            </button>
+        ) : (
+            <span onContextMenu={opens({ group })}>{group}</span>
+        );
+
     const add = editable && (
         <>
             {shown.length > 0 && (
                 <HoverButton
                     label="Edit bookmarks"
                     icon="rename"
-                    onClick={(button) => setMenu({ anchor: button, all: true })}
+                    pressed={isEditing}
+                    onClick={() => setIsChanging(!isEditing)}
                 />
             )}
             <HoverButton label="Add bookmark" icon="add" onClick={() => setDialog({ bookmark: null })} />
@@ -638,7 +666,7 @@ export function BookmarksWidget({
             {menu && (
                 <WidgetMenu
                     anchor={menu.anchor}
-                    title={'all' in menu ? 'Edit bookmarks' : 'bookmark' in menu ? nameOf(menu.bookmark) : menu.group}
+                    title={'bookmark' in menu ? nameOf(menu.bookmark) : menu.group}
                     entries={menuEntries()}
                     onClose={() => setMenu(null)}
                 />
@@ -665,18 +693,14 @@ export function BookmarksWidget({
                         {separators ? (
                             <span className="sr-only">{category}</span>
                         ) : (
-                            <span
-                                className="px-1 pl-2 text-xs text-fg-muted"
-                                onContextMenu={opens({ group: category })}
-                            >
-                                {category}
-                            </span>
+                            <span className="shrink-0 px-1 pl-2 text-xs text-fg-muted">{groupName(category)}</span>
                         )}
                         {items.map((bookmark) => (
                             <BookmarkLink
                                 key={bookmark.uuid}
                                 bookmark={bookmark}
                                 onContextMenu={opens({ bookmark })}
+                                onEdit={onEdit(bookmark)}
                                 className={cn(
                                     'inline-flex h-7.5 max-w-56 items-center gap-1.5 rounded-lg text-sm text-fg-muted hover:bg-hover hover:text-fg',
                                     bookmark.title ? 'px-2' : 'w-7.5 justify-center',
@@ -709,7 +733,7 @@ export function BookmarksWidget({
                     <div key={category}>
                         {!separators ? (
                             <Caption className="px-2 pt-3 pb-1">
-                                <span onContextMenu={opens({ group: category })}>{category}</span>
+                                {groupName(category, '-mx-2 -my-0.5 max-w-[calc(100%+1rem)]')}
                             </Caption>
                         ) : index > 0 ? (
                             <hr
@@ -724,6 +748,7 @@ export function BookmarksWidget({
                                     key={bookmark.uuid}
                                     bookmark={bookmark}
                                     onContextMenu={opens({ bookmark })}
+                                    onEdit={onEdit(bookmark)}
                                     className="flex min-h-11 min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5 hover:bg-hover"
                                 >
                                     <Favicon bookmark={bookmark} />
@@ -1000,7 +1025,7 @@ function BookmarkDialog({
                                     setNewGroup(false);
                                     form.setData('category', name);
                                 }}
-                                className="h-7 rounded-full border border-line bg-surface px-3 text-sm text-fg-muted hover:bg-hover hover:text-fg aria-checked:border-transparent aria-checked:bg-inverse aria-checked:text-inverse-fg"
+                                className="h-7 rounded-full border border-line bg-surface px-3 pointer-coarse:h-11 pointer-coarse:px-4 text-sm text-fg-muted hover:bg-hover hover:text-fg aria-checked:border-transparent aria-checked:bg-inverse aria-checked:text-inverse-fg"
                             >
                                 {name}
                             </button>
@@ -1013,7 +1038,7 @@ function BookmarkDialog({
                                 setNewGroup(true);
                                 form.setData('category', '');
                             }}
-                            className="h-7 rounded-full border border-dashed border-line-strong px-3 text-sm text-fg-muted hover:bg-hover hover:text-fg aria-checked:border-solid aria-checked:text-fg"
+                            className="h-7 rounded-full border border-dashed border-line-strong px-3 pointer-coarse:h-11 pointer-coarse:px-4 text-sm text-fg-muted hover:bg-hover hover:text-fg aria-checked:border-solid aria-checked:text-fg"
                         >
                             New group
                         </button>

@@ -76,7 +76,7 @@ export default function WidgetMenu({
             describedBy={about ? aboutId : undefined}
             className="max-h-[min(40rem,var(--available-height))] w-56"
         >
-            <div className={cn('truncate px-2.5 pt-1.5 font-semibold', !about && 'pb-1')}>{title}</div>
+            <div className={cn('px-2.5 pt-1.5 font-semibold wrap-anywhere', !about && 'pb-1')}>{title}</div>
             {about && (
                 <p id={aboutId} className="px-2.5 pb-1.5 text-xs/[1.35] text-fg-muted">
                     {about}
