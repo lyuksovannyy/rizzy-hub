@@ -123,9 +123,12 @@ pub struct New {
     #[serde(default)]
     pub stays: bool,
     /// A health check proves it. The engine may check others too, as a job made from an app's image,
-    /// and what that says means nothing.
+    /// and what that says means nothing. `None` on rows from before the hub noted it.
     #[serde(default)]
-    pub checked: bool,
+    pub checked: Option<bool>,
+    /// It does its work once, so nobody starts it a second time.
+    #[serde(default)]
+    pub is_job: bool,
     /// An old container of its service was in nobody's way when the switch began.
     #[serde(default)]
     pub beside: bool,
@@ -139,6 +142,24 @@ impl New {
     /// somebody starts it.
     fn failed_since(&self, now: &Existing) -> bool {
         now.restarts > 0 && now.restarts != self.restarts
+    }
+
+    /// Whether it runs, and is not unwell, or is through with its work.
+    fn is_good(&self, now: &Existing) -> bool {
+        // One that a machine's restart ended has no end of its own.
+        let is_through = !self.stays && (now.ended_well || self.runs_once(now) && now.fresh);
+
+        !now.paused && !self.is_unwell(now) && (now.up && !self.failed_since(now) || is_through)
+    }
+
+    fn runs_once(&self, now: &Existing) -> bool {
+        self.is_job || !self.stays && now.restart == "no"
+    }
+
+    fn is_unwell(&self, now: &Existing) -> bool {
+        let is_checked = self.checked.unwrap_or(self.stays && now.check.is_some());
+
+        is_checked && now.up && now.unhealthy
     }
 }
 
@@ -466,7 +487,8 @@ pub(crate) async fn roll_out(
                     name: container.name.clone(),
                     id: container.id.clone(),
                     stays: is(rollout::is_to_stay),
-                    checked: checked.contains(&change.service),
+                    checked: Some(checked.contains(&change.service)),
+                    is_job: is(rollout::is_job),
                     beside: false,
                     restarts: 0,
                 }
@@ -1929,7 +1951,8 @@ struct Lost {
 /// Looks once more whether the new containers run, before anything they replace goes for good: a
 /// commit can go on long after it was cut off. One that is down is started again, and one that keeps
 /// failing is watched. If it falls, or its check says that it is unwell, and there is something to go back
-/// to, it goes instead of the old one. One whose check has no answer yet was healthy at its proof.
+/// to, it goes instead of the old one. So does one that somebody paused, and a job that failed, which is
+/// not run twice. One whose check has no answer yet was healthy at its proof.
 async fn look_again(
     hub: &Hub,
     containers: &Containers,
@@ -1938,59 +1961,102 @@ async fn look_again(
     held: &Held,
     log: &mut String,
 ) -> Result<Lost, Stuck> {
-    let ids: Vec<String> = held.new.iter().map(|new| new.id.clone()).collect();
-    let made = insist(containers, service, deployment, || containers.standing(&ids))
-        .await?
-        .map_err(Stuck::Refused)?;
+    let look = async || {
+        let ids: Vec<String> = held.new.iter().map(|new| new.id.clone()).collect();
+        let made = insist(containers, service, deployment, || containers.standing(&ids)).await?;
+        made.map_err(Stuck::Refused)
+    };
+    let unwell = |new: &New| format!("{} turned unhealthy after it was proven", new.service);
     let mut lost = Lost::default();
+    let mut started = Vec::new();
 
+    let made = look().await?;
     for new in &held.new {
-        let name = format!("{}-{}", service.app_name, new.service);
         let Some(now) = made.iter().find(|container| container.id == new.id) else {
             lost.gone.push(new.service.clone());
             continue;
         };
-        let is_unwell = new.checked && now.up && now.unhealthy;
-        let is_fine = now.up && !new.failed_since(now) || !new.stays;
-        if now.name == name || now.paused || is_fine && !is_unwell {
+        if new.is_good(now) {
             continue;
         }
-        if is_unwell {
-            lost.fallen
-                .push(format!("{} turned unhealthy after it was proven", new.service));
+        let why = if new.is_unwell(now) {
+            unwell(new)
+        } else if now.paused {
+            format!("{} was paused after it was proven", new.service)
+        } else if !now.up && new.runs_once(now) {
+            format!("{} failed after it was proven", new.service)
         } else {
             Box::pin(make_way(containers, service, deployment, held, now, log)).await?;
             let Some(why) = Box::pin(start_again(hub, containers, service, deployment, new, now, log)).await? else {
+                started.push(new);
                 continue;
             };
-            lost.fallen
-                .push(format!("{} went down after it was proven and {why}", new.service));
-        }
-
-        let standing = insist(containers, service, deployment, || {
-            containers.stack_standing(&service.app_name)
-        })
-        .await?
-        .map_err(Stuck::Refused)?;
-        let is_before_it = |other: &Existing| {
-            other.name == name || held.old.iter().any(|old| old.id == other.id) && other.is_in_the_way_of(now)
+            format!("{} went down after it was proven and {why}", new.service)
         };
-        if !standing.iter().any(is_before_it) {
-            continue;
+        lost.fallen.push(why);
+        Box::pin(give_way(
+            containers, service, deployment, held, new, now, &mut lost, log,
+        ))
+        .await?;
+    }
+    if started.is_empty() {
+        return Ok(lost);
+    }
+
+    // They stay up, which says nothing of their checks.
+    let made = look().await?;
+    for new in started {
+        if let Some(now) = made.iter().find(|now| now.id == new.id && new.is_unwell(now)) {
+            lost.fallen.push(unwell(new));
+            Box::pin(give_way(
+                containers, service, deployment, held, new, now, &mut lost, log,
+            ))
+            .await?;
         }
-        if let Ok(output) = containers.logs(&now.name, deploys::LAST_LINES).await
-            && !output.trim().is_empty()
-        {
-            log.push_str(&format!("  The last lines of {}:\n", now.name));
-            deploys::push_output(log, &output);
-        }
-        if let Err(error) = insist(containers, service, deployment, || containers.discard(&new.id)).await? {
-            return Err(Stuck::Refused(error));
-        }
-        lost.given_up.push(new.service.clone());
     }
 
     Ok(lost)
+}
+
+/// Removes a new container that fell after its proof, if what was there before it still is.
+#[allow(clippy::too_many_arguments)]
+async fn give_way(
+    containers: &Containers,
+    service: &Service,
+    deployment: &Deployment,
+    held: &Held,
+    new: &New,
+    now: &Existing,
+    lost: &mut Lost,
+    log: &mut String,
+) -> Result<(), Stuck> {
+    let name = format!("{}-{}", service.app_name, new.service);
+    let standing = insist(containers, service, deployment, || {
+        containers.stack_standing(&service.app_name)
+    })
+    .await?
+    .map_err(Stuck::Refused)?;
+    let is_before_it = |other: &Existing| {
+        let had_its_name = other.name == name;
+        other.id != new.id
+            && (had_its_name || held.old.iter().any(|old| old.id == other.id) && other.is_in_the_way_of(now))
+    };
+    if !standing.iter().any(is_before_it) {
+        return Ok(());
+    }
+
+    if let Ok(output) = containers.logs(&now.name, deploys::LAST_LINES).await
+        && !output.trim().is_empty()
+    {
+        log.push_str(&format!("  The last lines of {}:\n", now.name));
+        deploys::push_output(log, &output);
+    }
+    if let Err(error) = insist(containers, service, deployment, || containers.discard(&new.id)).await? {
+        return Err(Stuck::Refused(error));
+    }
+    lost.given_up.push(new.service.clone());
+
+    Ok(())
 }
 
 /// Stops the old containers that `new` can't run beside. A machine that restarted may have brought them
@@ -2115,34 +2181,6 @@ async fn take_over(
     log: &mut String,
 ) -> Result<Option<End>, Stuck> {
     let mut lost = Box::pin(look_again(hub, containers, service, deployment, held, log)).await?;
-    let goes_back = !lost.gone.is_empty() || !lost.given_up.is_empty();
-
-    deploys::keep(deployment).await.map_err(|_| Stuck::Lost)?;
-    // What is saved belongs to the version that runs in the end.
-    match held.save.as_ref().filter(|_| !goes_back) {
-        Some(Save::Rollback { replaces }) => {
-            // Before the images it leaves can go from the machine.
-            let images = insist(containers, service, deployment, || containers.images()).await?;
-            if let Err(error) = image_updates::reject(service, deployment, &images.unwrap_or_default()).await {
-                log.push_str(&format!(
-                    "! The hub could not note what this goes back from, so an automatic update may install it again: \
-                     {error}\n"
-                ));
-            }
-            if let Err(error) = Box::pin(rollbacks::save(service, deployment, replaces, log)).await {
-                log.push_str(&format!("! Its Compose file and variables were not saved: {error}\n"));
-            }
-        }
-        Some(Save::Versions { changes }) => {
-            if let Err(error) = Box::pin(image_updates::save_versions(service, changes, log)).await {
-                log.push_str(&format!(
-                    "! The new version was not saved in its Compose file: {error}\n"
-                ));
-            }
-        }
-        None => {}
-    }
-
     let look = || machines::answer(containers.stack_containers(&service.app_name));
     let before: Vec<Container> = look().await.map_err(Stuck::Machine)?;
     lost.gone.clear();
@@ -2178,6 +2216,32 @@ async fn take_over(
         if let Err(error) = insist(containers, service, deployment, || containers.discard(name)).await? {
             return Err(Stuck::Refused(error));
         }
+    }
+    // Only now, because a new container could still fall while an old one was there, and what is saved
+    // belongs to the version that runs in the end.
+    deploys::keep(deployment).await.map_err(|_| Stuck::Lost)?;
+    match &held.save {
+        Some(Save::Rollback { replaces }) => {
+            // Before the images it leaves can go from the machine.
+            let images = insist(containers, service, deployment, || containers.images()).await?;
+            if let Err(error) = image_updates::reject(service, deployment, &images.unwrap_or_default()).await {
+                log.push_str(&format!(
+                    "! The hub could not note what this goes back from, so an automatic update may install it again: \
+                     {error}\n"
+                ));
+            }
+            if let Err(error) = Box::pin(rollbacks::save(service, deployment, replaces, log)).await {
+                log.push_str(&format!("! Its Compose file and variables were not saved: {error}\n"));
+            }
+        }
+        Some(Save::Versions { changes }) => {
+            if let Err(error) = Box::pin(image_updates::save_versions(service, changes, log)).await {
+                log.push_str(&format!(
+                    "! The new version was not saved in its Compose file: {error}\n"
+                ));
+            }
+        }
+        None => {}
     }
     match look().await {
         Ok(after) => rollbacks::tidy(containers, service, &before, &after, log).await,

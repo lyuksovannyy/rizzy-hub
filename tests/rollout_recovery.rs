@@ -606,10 +606,12 @@ async fn a_rollback_is_finished_with_the_settings_it_went_back_to(app: Applicati
         let wiki = Wiki::new(&app).await?;
         let (good, web) = wiki.release("one").await?;
         wiki.release("two").await?;
-        // Past the point where the settings are saved, so they have to be put back to before it.
         let cut = cut_off(&wiki, Some(&good), "rename", Command::NeverHappens).await?;
         assert_eq!(phase(&cut), Phase::Commit);
-        assert!(wiki.service().await?.compose.starts_with("# one"), "saved once already");
+        assert!(
+            wiki.service().await?.compose.starts_with("# two"),
+            "what it goes back to may still fall"
+        );
         if somebody_saves {
             let mut service = wiki.service().await?;
             update!(service {
@@ -623,11 +625,13 @@ async fn a_rollback_is_finished_with_the_settings_it_went_back_to(app: Applicati
         assert_eq!(ended.status, "succeeded", "{}", log(&ended));
         assert_eq!(wiki.runs("web"), Some(web));
         let service = wiki.service().await?;
-        assert!(service.compose.starts_with("# one"));
-        assert_eq!(
-            service.variables()["VERSION"],
-            if somebody_saves { "his" } else { "one" }
-        );
+        let saved = if somebody_saves {
+            ("# two", "his")
+        } else {
+            ("# one", "one")
+        };
+        assert!(service.compose.starts_with(saved.0), "{}", service.compose);
+        assert_eq!(service.variables()["VERSION"], saved.1);
         assert_eq!(
             log(&ended).contains("so those stay saved"),
             somebody_saves,
@@ -1283,6 +1287,186 @@ async fn a_service_can_be_forgotten_while_its_machine_is_silent(app: Application
     assert!(Service::find(wiki.service.id).await?.is_none());
     app.tick("cut-off-rollouts").await?;
     assert_eq!(wiki.calls().len(), calls, "the machine is not asked");
+
+    Ok(())
+}
+
+/// Takes the hub away between the commit and the first removal, after a deploy of a new `web`.
+async fn committed(wiki: &Wiki, compose: &str) -> laravel::Result<(String, Deployment)> {
+    wiki.image("web");
+    wiki.save_compose("one", compose).await?;
+    let first = wiki.deploy().await?;
+    assert_eq!(first.status, "succeeded", "{}", log(&first));
+    let web = wiki.image("web");
+    let cut = cut_off(wiki, None, "rm --force --volumes APP-web", Command::NeverHappens).await?;
+    assert_eq!(phase(&cut), Phase::Commit);
+
+    Ok((web, cut))
+}
+
+const CHECKED: &str = "  web:\n    image: APP-web:latest\n    healthcheck: {test: x}\n";
+
+#[laravel::test(app = crate::hub)]
+async fn one_that_a_commit_started_again_is_asked_for_its_health(app: Application) -> laravel::Result<()> {
+    let wiki = Wiki::new(&app).await?;
+    let (web, cut) = committed(&wiki, CHECKED).await?;
+    let old = wiki.about("web", "id");
+    std::fs::write(wiki.path("next.web").join("state"), "exited\n")?;
+    wiki.put("sick", &web);
+
+    let ended = tended(&app, &wiki, cut.id).await?;
+
+    assert_eq!(ended.status, "failed", "{}", log(&ended));
+    assert!(
+        log(&ended).contains("▸ Start web again, which is down"),
+        "{}",
+        log(&ended)
+    );
+    assert!(
+        log(&ended).contains("✗ web turned unhealthy after it was proven. The old web still runs."),
+        "{}",
+        log(&ended)
+    );
+    assert_eq!(wiki.about("web", "id"), old);
+    assert_eq!(wiki.containers(), ["web"]);
+
+    Ok(())
+}
+
+/// Older hubs didn't write down whether a check proved it.
+#[laravel::test(app = crate::hub)]
+async fn a_commit_of_an_older_hub_asks_for_the_health_as_well(app: Application) -> laravel::Result<()> {
+    let wiki = Wiki::new(&app).await?;
+    let (web, mut cut) = committed(&wiki, CHECKED).await?;
+    let old = wiki.about("web", "id");
+    let mut held: serde_json::Value = serde_json::from_str(cut.held.as_deref().unwrap())?;
+    held["new"][0].as_object_mut().unwrap().remove("checked").unwrap();
+    update!(cut {
+        held: Some(held.to_string())
+    })
+    .await?;
+    abandoned_by_its_hub(cut.id).await?;
+    wiki.put("sick", &web);
+
+    let ended = tended(&app, &wiki, cut.id).await?;
+
+    assert_eq!(ended.status, "failed", "{}", log(&ended));
+    assert_eq!(wiki.about("web", "id"), old, "{}", log(&ended));
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_container_that_has_its_name_already_still_has_to_run(app: Application) -> laravel::Result<()> {
+    let wiki = installed(&app).await?;
+    let web = wiki.image("web");
+    let cut = cut_off(&wiki, None, "rename", Command::StillHappens).await?;
+    assert_eq!(wiki.runs("web"), Some(web.clone()));
+    std::fs::write(wiki.path("web").join("state"), "exited\n")?;
+    wiki.put("crashes", &web);
+
+    let ended = tended(&app, &wiki, cut.id).await?;
+
+    assert_eq!(ended.status, "failed", "{}", log(&ended));
+    assert!(
+        log(&ended).contains("✗ web went down after it was proven and doesn't stay up"),
+        "{}",
+        log(&ended)
+    );
+    assert!(log(&ended).trim_end().ends_with("Deploy it again."), "{}", log(&ended));
+    assert_eq!(wiki.about("web", "image"), Some(web), "nothing is left to go back to");
+    assert_eq!(wiki.containers(), ["db", "web"]);
+    assert_eq!(wiki.service().await?.status, "failed");
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_new_container_that_somebody_paused_replaces_nothing(app: Application) -> laravel::Result<()> {
+    let wiki = Wiki::new(&app).await?;
+    let (_, cut) = committed(&wiki, SERVICES).await?;
+    let old = standing(&wiki);
+    std::fs::write(wiki.path("next.web").join("state"), "paused\n")?;
+
+    let ended = tended(&app, &wiki, cut.id).await?;
+
+    assert_eq!(ended.status, "failed", "{}", log(&ended));
+    assert!(
+        log(&ended).contains("✗ web was paused after it was proven. The old web runs again. Deploy it again."),
+        "{}",
+        log(&ended)
+    );
+    // Its old container was put aside, and has its policy back.
+    assert_eq!(wiki.about("web", "id"), old[1][0]);
+    assert_eq!(wiki.about("web", "restart").as_deref(), Some("always"));
+    assert!(wiki.runs("web").is_some());
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn one_that_may_end_takes_over_only_after_a_good_end(app: Application) -> laravel::Result<()> {
+    let with = |restart: &str| format!("  web:\n    image: APP-web:latest\n    restart: '{restart}'\n");
+    for (restart, state, takes_over) in [
+        ("on-failure:1", "exited", false),
+        ("on-failure:1", "stopped", true),
+        ("no", "exited", false),
+        ("no", "stopped", true),
+    ] {
+        let wiki = Wiki::new(&app).await?;
+        let (web, cut) = committed(&wiki, &with(restart)).await?;
+        let old = wiki.about("web", "id");
+        let starts = wiki.about("next.web", "starts");
+        std::fs::write(wiki.path("next.web").join("state"), format!("{state}\n"))?;
+        wiki.put("crashes", &web);
+        let before = wiki.calls().len();
+
+        let ended = tended(&app, &wiki, cut.id).await?;
+
+        let what = format!("{restart} {state}: {}", log(&ended));
+        assert_eq!(ended.status == "succeeded", takes_over, "{what}");
+        assert_eq!(wiki.about("web", "image") == Some(web), takes_over, "{what}");
+        if takes_over {
+            assert_eq!(wiki.about("web", "starts"), starts, "{what}");
+        } else {
+            assert_eq!(wiki.about("web", "id"), old, "{what}");
+        }
+        let new = wiki.calls()[before..]
+            .iter()
+            .filter(|call| call.starts_with("start"))
+            .count();
+        let is_tried_again = !takes_over && restart != "no";
+        assert!(is_tried_again || new <= 1, "a job is not run twice: {what}");
+        wiki.removed().await?;
+    }
+
+    Ok(())
+}
+
+/// What is saved belongs to the version that runs in the end.
+#[laravel::test(app = crate::hub)]
+async fn a_rollback_that_falls_late_saves_and_marks_nothing(app: Application) -> laravel::Result<()> {
+    let wiki = Wiki::new(&app).await?;
+    let (good, one) = wiki.release("one").await?;
+    let (_, two) = wiki.release("two").await?;
+    let cut = cut_off(
+        &wiki,
+        Some(&good),
+        "rm --force --volumes APP-web",
+        Command::NeverHappens,
+    )
+    .await?;
+    assert_eq!(phase(&cut), Phase::Commit);
+    std::fs::write(wiki.path("next.web").join("state"), "exited\n")?;
+    wiki.put("crashes", &one);
+
+    let ended = tended(&app, &wiki, cut.id).await?;
+
+    assert_eq!(ended.status, "failed", "{}", log(&ended));
+    assert_eq!(wiki.runs("web"), Some(two));
+    assert!(wiki.service().await?.compose.starts_with("# two"));
+    let marked = ImageUpdate::query().filter(ImageUpdate::rolled_back.is_not_null());
+    assert!(!marked.exists().await?);
 
     Ok(())
 }
