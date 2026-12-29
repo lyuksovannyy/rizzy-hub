@@ -109,6 +109,9 @@ pub struct Old {
     /// A job that may have ended by itself: its turn to stop hasn't come.
     #[serde(default)]
     pub untouched: bool,
+    /// A job that an undo started again. However it ends, nobody starts it once more.
+    #[serde(default)]
+    pub rerun: bool,
     /// When this deploy had stopped it, if it ran until then.
     #[serde(default)]
     pub stopped_at: Option<Timestamp>,
@@ -651,6 +654,7 @@ impl From<&Existing> for Old {
             restart: container.restart.clone(),
             stays: container.has_to_stay(),
             untouched: !container.has_to_stay(),
+            rerun: false,
             stopped_at: None,
         }
     }
@@ -1630,7 +1634,7 @@ async fn put_back(
             ));
             continue;
         }
-        if old.untouched && now.ended_well {
+        if (old.untouched || old.rerun) && now.ended_well {
             finished.insert(old.id.clone());
             continue;
         }
@@ -1643,11 +1647,13 @@ async fn put_back(
             waits = Some(format!("{label} can't start again while {} runs.", new.name));
             continue;
         }
+        // One that failed since is told of below, with the others that don't stay up.
+        old.running &= !old.rerun || now.running;
         let returned = Box::pin(bring_back(containers, service, deployment, &old, &now, log)).await?;
         // The way back may be tried again, and half of its work twice can be worse than once.
         let is_job_again = old.running && !old.stays && !returned.is_down;
         if let Some(job) = held.old.iter_mut().find(|job| is_job_again && job.id == old.id) {
-            job.untouched = true;
+            job.rerun = true;
             hold(deployment, held).await.map_err(|_| Stuck::Lost)?;
         }
         if returned.is_down {

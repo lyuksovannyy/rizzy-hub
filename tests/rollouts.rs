@@ -2591,24 +2591,30 @@ async fn a_rejected_container_that_starts_with_the_machine_keeps_the_row_beside_
 #[laravel::test(app = crate::hub)]
 async fn a_job_that_an_undo_ran_again_is_not_run_a_third_time(app: Application) -> laravel::Result<()> {
     let compose = format!("{DB}  import:\n    image: APP-import:1\n    restart: 'no'\n{VOLUMES}");
-    let wiki = deployed(&app, &compose).await?;
-    wiki.image("db");
-    wiki.image("import");
-    wiki.put("fail", "^start next.*-import\n^rm .*next.*-db\n^stop next.*-db");
-    let mut row = let_go(&wiki).await?;
-    assert_eq!(starts(&wiki, "import"), 2, "it was stopped halfway: {}", log(&row));
-    std::fs::write(wiki.path("import").join("state"), "stopped\n")?;
+    for (state, status) in [("stopped", "running"), ("exited", "failed")] {
+        let wiki = deployed(&app, &compose).await?;
+        wiki.image("db");
+        wiki.image("import");
+        wiki.put("fail", "^start next.*-import\n^rm .*next.*-db\n^stop next.*-db");
+        let mut row = let_go(&wiki).await?;
+        assert_eq!(starts(&wiki, "import"), 2, "it was stopped halfway: {}", log(&row));
+        std::fs::write(wiki.path("import").join("state"), format!("{state}\n"))?;
 
-    let so_far = log(&row).to_owned();
-    assert_eq!(rollouts::undo(&wiki.hub(), &mut row, so_far).await?, Way::LetGo);
-    wiki.take("fail");
-    let mut row = taken_over(row.id).await?;
-    let so_far = log(&row).to_owned();
-    assert_eq!(rollouts::undo(&wiki.hub(), &mut row, so_far).await?, Way::Ended);
+        let so_far = log(&row).to_owned();
+        assert_eq!(rollouts::undo(&wiki.hub(), &mut row, so_far).await?, Way::LetGo);
+        wiki.take("fail");
+        let mut row = taken_over(row.id).await?;
+        let so_far = log(&row).to_owned();
+        assert_eq!(rollouts::undo(&wiki.hub(), &mut row, so_far).await?, Way::Ended);
 
-    assert_eq!(starts(&wiki, "import"), 2, "{}", log(&row));
-    assert!(wiki.runs("db").is_some());
-    assert_eq!(wiki.containers(), ["db", "import"]);
+        assert_eq!(starts(&wiki, "import"), 2, "{state}: {}", log(&row));
+        assert!(wiki.runs("db").is_some());
+        assert_eq!(wiki.containers(), ["db", "import"]);
+        let failed = log(&row).contains("import was started again and doesn't stay up: it exited with code 2");
+        assert_eq!(failed, state == "exited", "{}", log(&row));
+        assert_eq!(wiki.service().await?.status, status);
+        wiki.removed().await?;
+    }
 
     Ok(())
 }
