@@ -7,7 +7,7 @@ use crate::http::handlers::{
     database_deployments, database_dumps, database_versions, databases, deployment_cancels, deployment_settings,
     deployments, image_checks, image_updates, operation_logs, projects, search_index, service_compose_edits,
     service_databases, service_deployments, service_details, service_domains, service_files, service_git_sources,
-    service_rollbacks, service_stops, service_text_drafts, services,
+    service_port_checks, service_rollbacks, service_stops, service_text_drafts, services,
 };
 
 pub fn routes(route: &mut Router) {
@@ -40,6 +40,7 @@ pub fn routes(route: &mut Router) {
     route.post("/services/{service}/image-checks", image_checks::store);
     route.post("/services/{service}/image-updates", image_updates::store);
     route.post("/services/{service}/domains", service_domains::store);
+    route.get("/services/{service}/port-checks", service_port_checks::index);
     route.put("/service-domains/{service_domain}", service_domains::update);
     route.delete("/service-domains/{service_domain}", service_domains::destroy);
     route.post("/services/{service}/databases", service_databases::store);

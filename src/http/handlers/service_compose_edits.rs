@@ -176,10 +176,13 @@ impl Page<'_> {
     }
 
     async fn answer(&self, texts: &Texts, error: Option<String>, note: Option<String>) -> laravel::Result<Json<Value>> {
-        let warnings = match self.stack(texts) {
-            Ok(stack) => warnings(self.service, &stack).await?,
-            Err(_) if error.is_some() => Vec::new(),
-            Err(_) => self.problem(texts).into_iter().collect(),
+        let (warnings, ports) = match self.stack(texts) {
+            Ok(stack) => (
+                warnings(self.service, &stack).await?,
+                proxy_ports::findings(self.service, &stack, &texts.compose).await?,
+            ),
+            Err(_) if error.is_some() => Default::default(),
+            Err(_) => (self.problem(texts).into_iter().collect(), Vec::new()),
         };
         let displays = Displays::drafted(self.service, &self.links, &texts.compose, &self.env(texts)).await;
 
@@ -188,6 +191,7 @@ impl Page<'_> {
             "env": texts.env,
             "blocks": with_icons(self.service, &displays, self.blocks(texts)),
             "warnings": warnings,
+            "ports": ports,
             "error": error,
             "note": note,
         })))

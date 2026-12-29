@@ -32,7 +32,7 @@ use crate::support::looks::{self, AppIcons};
 use crate::support::proxies;
 use crate::support::{
     agents, authentik, backups, container_icons, databases, env_edits, guards, image_updates, machines, middlewares,
-    outcomes, outposts, port_pairs, proxy_logs, rollbacks, rollout_recovery, sso_wiring,
+    outcomes, outposts, port_pairs, proxy_logs, proxy_ports, rollbacks, rollout_recovery, sso_wiring,
 };
 
 #[laravel::input]
@@ -207,6 +207,7 @@ pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> 
             json!({
                 "volumes": stack.volumes,
                 "warnings": service_compose_edits::warnings(&service, &stack).await?,
+                "ports": proxy_ports::findings(&service, &stack, &service.compose).await?,
                 "error": null,
                 "apps": stack
                     .services
@@ -226,6 +227,7 @@ pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> 
             json!({
                 "volumes": [],
                 "warnings": [],
+                "ports": [],
                 "error": (!blank).then(|| explain(&error, &service.compose)),
                 "apps": [],
                 "displays": {},

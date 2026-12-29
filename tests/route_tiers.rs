@@ -198,6 +198,7 @@ const PROJECTS: Area = Area {
         "/services/{service}",
         "/services/{service}/files",
         "/services/{service}/files/{*path}",
+        "/services/{service}/port-checks",
         "/deployments",
         "/deployments/{deployment}/log",
         "/deployments/{deployment}/snapshot",

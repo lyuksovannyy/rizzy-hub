@@ -310,7 +310,7 @@ async fn parsing_answers_with_cards_and_leaves_what_is_typed(app: Application) -
     let blank = parse("").await;
     assert_eq!(
         blank,
-        json!({ "compose": "", "env": "", "blocks": [], "warnings": [], "error": null, "note": null })
+        json!({ "compose": "", "env": "", "blocks": [], "warnings": [], "ports": [], "error": null, "note": null })
     );
 
     // A file that can't be deployed as it is can still be mended.

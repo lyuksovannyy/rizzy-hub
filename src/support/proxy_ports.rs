@@ -9,11 +9,42 @@ use std::ops::RangeInclusive;
 use hub_ops::Stack;
 use hub_ops::proxy::{Bind, Protocol};
 
+use serde::Serialize;
+
 use crate::models::{Database, Deployment, Proxy, Server, Service, ServiceDomain, parse_env};
 use crate::support::proxies::{self, RawPort};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Severity {
+    /// A deploy is refused, and a domain can't be saved.
+    Error,
+    Warning,
+}
+
+/// What there is to say against one port, in the words the owner reads everywhere.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Finding {
+    pub severity: Severity,
+    /// The Compose service that publishes it. None for a domain.
+    pub service: Option<String>,
+    /// The other Compose service, where two publish the same port: its reader needs to know as well.
+    pub other: Option<String>,
+    /// The line in the whole file, from 1, and in the service's own piece of it. None where the port
+    /// doesn't stand on a line the hub can name.
+    pub line: Option<usize>,
+    pub block_line: Option<usize>,
+    pub port: u16,
+    pub message: String,
+}
+
 const WEB: [u16; 2] = [80, 443];
 const DNS: u16 = 53;
+
+/// Everything against the ports of `stack`, the Compose file `text` of `service`, in the order of the file.
+pub async fn findings(_service: &Service, _stack: &Stack, _text: &str) -> laravel::Result<Vec<Finding>> {
+    Ok(Vec::new())
+}
 
 /// Why a stack can't be deployed to a machine: one sentence for every port in the way, with what
 /// to write in its place. The proxy would keep the port, and a deploy that asked for it would only

@@ -104,6 +104,7 @@ pub mod service_domain_guards;
 pub mod service_domains;
 pub mod service_files;
 pub mod service_git_sources;
+pub mod service_port_checks;
 pub mod service_rollbacks;
 pub mod service_sign_ins;
 pub mod service_stops;
