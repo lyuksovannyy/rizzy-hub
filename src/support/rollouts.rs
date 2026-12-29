@@ -106,7 +106,7 @@ pub struct Old {
     /// It is down, and not done, when it ends with code 0.
     #[serde(default)]
     pub stays: bool,
-    /// A job that may have ended by itself: its turn to stop hasn't come, or an undo started it again.
+    /// A job that may have ended by itself: its turn to stop hasn't come.
     #[serde(default)]
     pub untouched: bool,
     /// When this deploy had stopped it, if it ran until then.
@@ -1640,8 +1640,8 @@ async fn put_back(
             continue;
         }
         let returned = Box::pin(bring_back(containers, service, deployment, &old, &now, log)).await?;
-        // The way back may be tried again, and a job that is through by then has done its work.
-        let is_job_again = old.running && !old.stays && !old.untouched && !returned.is_down;
+        // The way back may be tried again, and half of its work twice can be worse than once.
+        let is_job_again = old.running && !old.stays && !returned.is_down;
         if let Some(job) = held.old.iter_mut().find(|job| is_job_again && job.id == old.id) {
             job.untouched = true;
             hold(deployment, held).await.map_err(|_| Stuck::Lost)?;
@@ -1970,6 +1970,7 @@ async fn look_again(
     let unwell = |new: &New| format!("{} turned unhealthy after it was proven", new.service);
     let mut lost = Lost::default();
     let mut started = Vec::new();
+    let mut fell = Vec::new();
 
     let made = look().await?;
     for new in &held.new {
@@ -1995,69 +1996,83 @@ async fn look_again(
             format!("{} went down after it was proven and {why}", new.service)
         };
         lost.fallen.push(why);
-        Box::pin(give_way(
-            containers, service, deployment, held, new, now, &mut lost, log,
-        ))
-        .await?;
+        fell.push(new);
     }
-    if started.is_empty() {
-        return Ok(lost);
-    }
-
-    // They stay up, which says nothing of their checks.
-    let made = look().await?;
-    for new in started {
-        if let Some(now) = made.iter().find(|now| now.id == new.id && new.is_unwell(now)) {
-            lost.fallen.push(unwell(new));
-            Box::pin(give_way(
-                containers, service, deployment, held, new, now, &mut lost, log,
-            ))
-            .await?;
+    if !started.is_empty() {
+        // They stay up, which says nothing of their checks.
+        let made = look().await?;
+        for new in started {
+            if made.iter().any(|now| now.id == new.id && new.is_unwell(now)) {
+                lost.fallen.push(unwell(new));
+                fell.push(new);
+            }
         }
+    }
+    if !fell.is_empty() {
+        lost.given_up = Box::pin(give_way(containers, service, deployment, held, &fell, log)).await?;
     }
 
     Ok(lost)
 }
 
-/// Removes a new container that fell after its proof, if what was there before it still is.
-#[allow(clippy::too_many_arguments)]
+/// Removes the new containers that `fell` after their proof, each only if an old one can serve again
+/// then. Without that it stays as it is: a service with an unwell container has more than one with
+/// none. Answers with the services of those it removed.
 async fn give_way(
     containers: &Containers,
     service: &Service,
     deployment: &Deployment,
     held: &Held,
-    new: &New,
-    now: &Existing,
-    lost: &mut Lost,
+    fell: &[&New],
     log: &mut String,
-) -> Result<(), Stuck> {
-    let name = format!("{}-{}", service.app_name, new.service);
+) -> Result<Vec<String>, Stuck> {
+    let name_of = |new: &New| format!("{}-{}", service.app_name, new.service);
     let standing = insist(containers, service, deployment, || {
         containers.stack_standing(&service.app_name)
     })
     .await?
     .map_err(Stuck::Refused)?;
-    let is_before_it = |other: &Existing| {
-        let had_its_name = other.name == name;
-        other.id != new.id
-            && (had_its_name || held.old.iter().any(|old| old.id == other.id) && other.is_in_the_way_of(now))
+    let as_it_stands = |new: &New| standing.iter().find(|container| container.id == new.id);
+    // One that serves takes the place of the old one with its name, and of those it can't run beside.
+    let good: Vec<(String, &Existing)> = held
+        .new
+        .iter()
+        .filter(|new| fell.iter().all(|fallen| fallen.id != new.id))
+        .filter_map(|new| Some((name_of(new), as_it_stands(new)?)))
+        .collect();
+    let is_replaced = |old: &Existing| {
+        good.iter()
+            .any(|(name, new)| old.name == *name || new.running && old.is_in_the_way_of(new))
     };
-    if !standing.iter().any(is_before_it) {
-        return Ok(());
+
+    let mut given_up = Vec::new();
+    for new in fell {
+        let Some(now) = as_it_stands(new) else {
+            continue;
+        };
+        let name = name_of(new);
+        let can_serve_again = |old: &Existing| {
+            let is_old = held.old.iter().any(|held| held.id == old.id);
+            let was_before_it = old.name == name || is_old && old.is_in_the_way_of(now);
+            old.id != new.id && was_before_it && !is_replaced(old)
+        };
+        if !standing.iter().any(can_serve_again) {
+            continue;
+        }
+
+        if let Ok(output) = containers.logs(&now.name, deploys::LAST_LINES).await
+            && !output.trim().is_empty()
+        {
+            log.push_str(&format!("  The last lines of {}:\n", now.name));
+            deploys::push_output(log, &output);
+        }
+        if let Err(error) = insist(containers, service, deployment, || containers.discard(&new.id)).await? {
+            return Err(Stuck::Refused(error));
+        }
+        given_up.push(new.service.clone());
     }
 
-    if let Ok(output) = containers.logs(&now.name, deploys::LAST_LINES).await
-        && !output.trim().is_empty()
-    {
-        log.push_str(&format!("  The last lines of {}:\n", now.name));
-        deploys::push_output(log, &output);
-    }
-    if let Err(error) = insist(containers, service, deployment, || containers.discard(&new.id)).await? {
-        return Err(Stuck::Refused(error));
-    }
-    lost.given_up.push(new.service.clone());
-
-    Ok(())
+    Ok(given_up)
 }
 
 /// Stops the old containers that `new` can't run beside. A machine that restarted may have brought them

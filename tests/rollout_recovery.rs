@@ -1378,6 +1378,88 @@ async fn a_container_that_has_its_name_already_still_has_to_run(app: Application
     Ok(())
 }
 
+/// Two services write the same volume, so the old one of either is in the way of the new one of the other.
+#[laravel::test(app = crate::hub)]
+async fn one_that_fell_stays_while_nothing_can_serve_in_its_place(app: Application) -> laravel::Result<()> {
+    let of = |service: &str| {
+        format!("  {service}:\n    image: APP-{service}:1\n    healthcheck: {{test: x}}\n    volumes: ['data:/d']\n")
+    };
+    let volumes = "volumes: {data: {}}\n";
+    let both = format!("{}{}{volumes}", of("web"), of("worker"));
+    let cut = async |at: &str, command: Command| -> laravel::Result<(Wiki, String, String, Deployment)> {
+        let wiki = Wiki::new(&app).await?;
+        wiki.image("web");
+        wiki.image("worker");
+        wiki.save_compose("one", &both).await?;
+        assert_eq!(wiki.deploy().await?.status, "succeeded");
+        let (web, worker) = (wiki.image("web"), wiki.image("worker"));
+        let cut = cut_off(&wiki, None, at, command).await?;
+        assert_eq!(phase(&cut), Phase::Commit);
+        Ok((wiki, web, worker, cut))
+    };
+
+    for (at, command, name) in [
+        ("rename", Command::StillHappens, "web"),
+        ("rename", Command::NeverHappens, "next.web"),
+        ("rm --force --volumes APP-web", Command::NeverHappens, "next.web"),
+    ] {
+        for how in ["down", "paused", "unhealthy"] {
+            let (wiki, web, worker, cut) = cut(at, command).await?;
+            let state = |state: &str| std::fs::write(wiki.path(name).join("state"), format!("{state}\n"));
+            match how {
+                "down" => {
+                    wiki.put("crashes", &web);
+                    state("exited")?;
+                }
+                "paused" => state("paused")?,
+                _ => wiki.put("sick", &web),
+            }
+
+            let ended = tended(&app, &wiki, cut.id).await?;
+
+            let what = format!("{at} {how}: {}", log(&ended));
+            assert_eq!(ended.status, "failed", "{what}");
+            assert!(log(&ended).trim_end().ends_with("Deploy it again."), "{what}");
+            assert_eq!(wiki.containers(), ["web", "worker"], "{what}");
+            assert_eq!(wiki.about("web", "image"), Some(web), "{what}");
+            assert_eq!(wiki.runs("worker"), Some(worker), "{what}");
+            wiki.removed().await?;
+        }
+    }
+
+    // The old worker has nobody else to wait for once both new ones are away.
+    let (wiki, web, worker, row) = cut("rename", Command::StillHappens).await?;
+    let old = wiki.about("worker", "id");
+    wiki.put("sick", &format!("{web}\n{worker}"));
+    let ended = tended(&app, &wiki, row.id).await?;
+    assert_eq!(ended.status, "failed", "{}", log(&ended));
+    assert_eq!(wiki.containers(), ["worker"], "{}", log(&ended));
+    assert!(wiki.runs("worker").is_some() && wiki.about("worker", "id") == old);
+    wiki.removed().await?;
+
+    // One that was called otherwise is what there was before it.
+    let wiki = Wiki::new(&app).await?;
+    wiki.image("web");
+    wiki.save_compose("one", &format!("{}{volumes}", of("web"))).await?;
+    assert_eq!(wiki.deploy().await?.status, "succeeded");
+    let worker = wiki.image("worker");
+    wiki.save_compose("two", &format!("{}{volumes}", of("worker"))).await?;
+    let cut = cut_off(&wiki, None, "rename", Command::StillHappens).await?;
+    wiki.put("sick", &worker);
+    let ended = tended(&app, &wiki, cut.id).await?;
+    assert!(
+        log(&ended)
+            .trim_end()
+            .ends_with("The old web runs again. Deploy it again."),
+        "{}",
+        log(&ended)
+    );
+    assert_eq!(wiki.containers(), ["web"]);
+    assert!(wiki.runs("web").is_some());
+
+    Ok(())
+}
+
 #[laravel::test(app = crate::hub)]
 async fn a_new_container_that_somebody_paused_replaces_nothing(app: Application) -> laravel::Result<()> {
     let wiki = Wiki::new(&app).await?;
