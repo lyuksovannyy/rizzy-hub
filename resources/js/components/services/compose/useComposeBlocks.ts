@@ -8,7 +8,9 @@ import type { PortFinding } from '@/types/ports';
 
 /** Typing stops this long before the hub reads the file again, and one that did not answer is asked again. */
 const PAUSE = 500;
-const AGAIN = 5000;
+export const AGAIN = 5000;
+
+const NONE: PortFinding[] = [];
 
 /** What the hub reads in a Compose file. */
 export interface Read {
@@ -64,7 +66,7 @@ export async function readCurrent(
 /** The services of the Compose file in the editor, read by the hub while it is typed. */
 export function useComposeBlocks({
     service,
-    texts: { compose, env, dirty, setCompose, setEnv },
+    texts: { compose, env, revisions, dirty, setCompose, setEnv },
     saved,
     active,
 }: {
@@ -77,7 +79,14 @@ export function useComposeBlocks({
 }) {
     const [read, setRead] = useState<(Read & Texts) | null>(null);
     const edited = dirty.compose || dirty.env;
-    const shown = edited && read ? read : saved;
+    // The saved file's findings stay while somebody types on from it, but a draft that was put in is another text.
+    const put = revisions.compose + revisions.env;
+    const [savedPut, setSavedPut] = useState(edited ? null : put);
+    if (!edited && (read || savedPut !== put)) {
+        setRead(null);
+        setSavedPut(put);
+    }
+    const shown = !edited ? saved : (read ?? (savedPut === put ? saved : { ...saved, ports: NONE }));
     const last = useRef({ shown, saved, read, edited, compose, env });
     useLayoutEffect(() => {
         last.current = { shown, saved, read, edited, compose, env };
