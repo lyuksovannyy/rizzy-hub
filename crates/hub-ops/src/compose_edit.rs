@@ -779,9 +779,9 @@ enum Shape {
 
 /// A key with everything below it.
 pub(crate) struct Place {
-    at: usize,
+    pub at: usize,
     /// After its last line that says something.
-    end: usize,
+    pub end: usize,
     indent: usize,
     /// How far its keys are indented.
     child: usize,
@@ -943,7 +943,7 @@ impl Lines {
         Ok((list, items))
     }
 
-    fn top_level(&self, name: &str) -> Option<Place> {
+    pub fn top_level(&self, name: &str) -> Option<Place> {
         (0..self.lines.len())
             .find(|&at| Key::of(self.line(at)).is_some_and(|key| key.at == 0 && key.name == name))
             .map(|at| self.place(at))
