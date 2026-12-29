@@ -1020,13 +1020,21 @@ async fn a_public_port_is_refused_where_a_service_has_it(app: Application) -> la
     let to_nas = "protocol=tcp&target=192.168.1.20:9000&hostname=nas.example.com";
     let answer = outside_check(&format!("{to_nas}&public_port=8080")).await;
     assert_eq!(answer["public_finding"]["message"], STOPPED);
+    // A typed one is judged before there is a target, and with one that only begins.
+    for begun in ["", "&target=192.168.1.20"] {
+        let answer = outside_check(&format!(
+            "protocol=tcp&hostname=nas.example.com&public_port=8080{begun}"
+        ))
+        .await;
+        assert_eq!(answer["public_finding"]["message"], STOPPED, "{begun}");
+    }
     // Left empty it is the target's port.
     let answer = outside_check("protocol=tcp&target=192.168.1.20:8080&hostname=nas.example.com").await;
     assert_eq!(answer["public_finding"]["message"], STOPPED);
     for silent in [
         &format!("{to_nas}&public_port=8099"),
         "protocol=http&target=192.168.1.20:8080&hostname=nas.example.com",
-        "protocol=tcp&target=192.168.1.20&hostname=nas.example.com&public_port=8080",
+        "protocol=tcp&target=192.168.1.20&hostname=nas.example.com",
         "protocol=tcp&target=192.168.1.20:8080&hostname=nas",
         "protocol=tcp&target=192.168.1.20:8080",
     ] {

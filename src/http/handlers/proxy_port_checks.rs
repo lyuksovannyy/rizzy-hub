@@ -39,13 +39,15 @@ pub async fn index(proxy: Proxy, Query(asked): Query<Asked>) -> laravel::Result<
 async fn against(proxy: &Proxy, asked: &Asked, edited: Option<&ServiceDomain>) -> laravel::Result<Option<Finding>> {
     let raw = Protocol::parse(&asked.protocol).filter(|protocol| *protocol != Protocol::Http);
     let target = asked.target.as_deref().unwrap_or_default();
-    let Some((protocol, (upstream, port))) = raw.and_then(|raw| Some((raw, parse_target(target, raw, false).ok()?)))
-    else {
+    let Some(protocol) = raw else {
         return Ok(None);
     };
-    let public_port = match asked.public_port.as_deref().map(str::trim).unwrap_or_default() {
-        "" => port,
-        typed => match typed.parse::<u16>() {
+    let (upstream, port) = parse_target(target, protocol, false).ok().unzip();
+    let public_port = match (asked.public_port.as_deref().map(str::trim).unwrap_or_default(), port) {
+        ("", Some(port)) => port,
+        ("", None) => return Ok(None),
+        // Judged by itself: the target stands below it in the form.
+        (typed, _) => match typed.parse::<u16>() {
             Ok(typed) if typed > 0 => i64::from(typed),
             _ => return Ok(None),
         },
@@ -66,7 +68,7 @@ async fn against(proxy: &Proxy, asked: &Asked, edited: Option<&ServiceDomain>) -
     };
 
     let server = Server::find_or_fail(proxy.server_id).await?;
-    let route = proxies::raw_route_to(Some(upstream), protocol, scope, port, public_port);
+    let route = proxies::raw_route_to(upstream, protocol, scope, port.unwrap_or_default(), public_port);
 
     proxies::against_public_port(proxy, &server, &route, None).await
 }
