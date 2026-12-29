@@ -524,6 +524,10 @@ pub(crate) async fn roll_out(
     rolling.ask(next).await?;
 
     held.phase = Phase::Commit;
+    // Their service answers from now on, so an old one that comes back later wasn't missed since then.
+    for old in &mut held.old {
+        old.stopped_at = None;
+    }
     let (placement, images) = rolling.outcome(&plan, &old, &made, &placed);
     // A cancel that came since that question still counts: both write to this row, one after the other.
     let not_cancelled = deploys::owned(deployment).filter(Deployment::cancel_requested_at.is_null());

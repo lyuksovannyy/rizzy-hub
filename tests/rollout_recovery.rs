@@ -1460,6 +1460,23 @@ async fn one_that_fell_stays_while_nothing_can_serve_in_its_place(app: Applicati
     Ok(())
 }
 
+/// The new one served until it fell, however long that was.
+#[laravel::test(app = crate::hub)]
+async fn an_old_container_that_stands_in_after_a_commit_claims_no_down_time(app: Application) -> laravel::Result<()> {
+    let wiki = Wiki::new(&app).await?;
+    let (web, cut) = committed(&wiki, SERVICES).await?;
+    app.travel(2.hours());
+    std::fs::write(wiki.path("next.web").join("state"), "exited\n")?;
+    wiki.put("crashes", &web);
+
+    let ended = tended(&app, &wiki, cut.id).await?;
+
+    assert!(log(&ended).contains("▸ Start the old web again"), "{}", log(&ended));
+    assert!(!log(&ended).contains("web was down for 7"), "{}", log(&ended));
+
+    Ok(())
+}
+
 #[laravel::test(app = crate::hub)]
 async fn a_new_container_that_somebody_paused_replaces_nothing(app: Application) -> laravel::Result<()> {
     let wiki = Wiki::new(&app).await?;
