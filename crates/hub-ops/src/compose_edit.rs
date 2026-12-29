@@ -501,21 +501,33 @@ fn only(body: &Value, keys: &[&str]) -> Value {
     Mapping::from_iter(kept.chain([("image".into(), "x".into())])).into()
 }
 
-/// The services that do their work once and end.
+/// The services that do their work once and end. Each is read by itself, with one that waits for
+/// it at a time: a mistake in one service says nothing about the others.
 fn jobs_of(services: &Mapping, env: &BTreeMap<String, String>) -> BTreeSet<String> {
-    let part = services
-        .iter()
-        .map(|(name, body)| (name.clone(), only(body, &["restart", "ports", "depends_on"])))
-        .collect();
-    let Some(stack) = read_part(part, env) else {
-        return BTreeSet::new();
+    let is_job = |body: &Value, wait: Option<&Value>| {
+        let mut part = Mapping::from_iter([("job".into(), only(body, &["restart", "ports"]))]);
+        if let Some(wait) = wait {
+            let depends_on = Mapping::from_iter([("job".into(), wait.clone())]);
+            let waiting = Mapping::from_iter([("depends_on".into(), depends_on.into())]);
+            part.insert("waiting".into(), only(&waiting.into(), &["depends_on"]));
+        }
+
+        read_part(part, env).is_some_and(|stack| {
+            let job = stack.services.iter().find(|service| service.name == "job");
+            job.is_some_and(|job| is_one_shot(&stack, job) && !is_to_stay(&stack, job))
+        })
     };
 
-    stack
-        .services
+    services
         .iter()
-        .filter(|service| is_one_shot(&stack, service) && !is_to_stay(&stack, service))
-        .map(|service| service.name.clone())
+        .filter(|(name, body)| {
+            let mut waits = services
+                .values()
+                .filter_map(|other| other.get("depends_on")?.as_mapping()?.get(*name));
+
+            is_job(body, None) || waits.any(|wait| is_job(body, Some(wait)))
+        })
+        .filter_map(|(name, _)| scalar(name))
         .collect()
 }
 
@@ -1821,6 +1833,43 @@ services:
             .map(|(service, check)| (service.to_owned(), check))
         );
     }
+
+    #[test]
+    fn a_service_that_cannot_be_read_leaves_the_other_cards_alone() {
+        use BlockCheck::*;
+
+        for broken in [
+            r#"ports: ["${WEB_PORT}:80"]"#,
+            "restart: sometimes",
+            "depends_on: [gone]",
+            "depends_on: {gone: {condition: service_healthy}, migrate: {condition: service_completed_successfully}}",
+        ] {
+            let file = format!(
+                r#"
+services:
+  web: {{image: x, {broken}}}
+  api: {{image: x, depends_on: {{migrate: {{condition: service_completed_successfully}}, seed: {{}}}}}}
+  migrate: {{image: x}}
+  seed: {{image: x, restart: "no"}}
+  worker: {{image: x}}
+"#
+            );
+            assert!(Stack::parse("s", &file, &BTreeMap::new()).is_err(), "{broken}");
+            assert_eq!(
+                checks(&file),
+                [
+                    ("web", Missing),
+                    ("api", Missing),
+                    ("migrate", NotNeeded),
+                    ("seed", NotNeeded),
+                    ("worker", Missing),
+                ]
+                .map(|(service, check)| (service.to_owned(), check)),
+                "{broken}"
+            );
+        }
+    }
+
     #[test]
     fn an_example_check_fits_the_end_of_its_block() {
         let narrow = r#"
