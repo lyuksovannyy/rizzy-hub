@@ -1291,7 +1291,9 @@ export default function Home(props: Props) {
                                 >
                                     <div
                                         className={cn(
-                                            'flex min-h-0 flex-1 flex-col rounded-2xl',
+                                            'flex min-h-0 flex-1 flex-col',
+                                            // Without an edge of its own the text begins in the corner, which would be cut round.
+                                            (boxed || covered) && 'rounded-2xl',
                                             boxed && 'card',
                                             outlined && 'border border-dashed border-line-strong p-4',
                                             meta.bare && (boxed || outlined) && 'justify-center px-2 py-0',
