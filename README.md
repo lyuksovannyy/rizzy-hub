@@ -72,7 +72,7 @@ There is one connection method: SSH, as a non-root user that runs rootless Podma
 
 1. **Servers → Add**. The hub creates an ed25519 key just for that server.
 2. Run the one-line command it shows on the server, to add the key to `authorized_keys`.
-3. **Check server** runs a read-only preflight over SSH (`crates/hub-ops/scripts/preflight.sh`). It checks the OS, the user, Podman, subuid/subgid, linger, the Podman socket, restart on boot and the Quadlet folder.
+3. **Check server** runs a read-only preflight over SSH (`crates/hub-ops/scripts/preflight.sh`). It checks the OS, the user, Podman, whether containers find each other by name, subuid/subgid, linger, the Podman socket, restart on boot and the Quadlet folder. Where containers don't find each other, it names the package to install, and apps of several containers (Forgejo, Grafana, Authentik) can't be installed there until a new check passes.
 4. **Set up** runs `crates/hub-ops/scripts/setup.sh`. It's idempotent and unprivileged: it enables linger, `podman.socket`, `podman-restart.service` and the Quadlet folder for that user. It never installs packages, uses sudo, or touches sshd or firewalls. Anything that needs root comes back as the exact command for you to run.
 5. **Connect WireGuard.** Every server joins the hub's own WireGuard network and keeps its address there for life; apps, proxies and domains use that address, never the machine's real one. One server with an open UDP port is the gateway, the others dial it. The one-time root command it shows installs a small helper, the only thing the hub ever runs as root.
 

@@ -1,8 +1,8 @@
-# Handoff: state of Rizzy Hub (28 Dec 2026)
+# Handoff: state of Rizzy Hub (29 Dec 2026)
 
 Read this first if you are an agent picking up the project cold. `AGENTS.md` has the coding rules, `DESIGN.md` the binding design standards, `README.md` explains features to users, and `PRODUCT.md` has the product and design brief. This file covers what those don't: what exists, the contracts to build on, the rules that must not be broken, what is open or was never proven, and the traps that aren't obvious from the code.
 
-Checked against `main` at `37479c8` (28 Dec 2026), the end of the fix round that closed the second round of work. The second round (27 and 28 Dec) ran from `4e6168b` to `882d27f`, the "Dokploy-grade" build before it ended at `4e6168b`. Where something was only tested with fakes, it says so.
+Checked against `main` at `91ba3699` (29 Dec 2026), the end of the second round of work. That round ran from `4e6168b` to `882d27f` (27 and 28 Dec), its closing fix round to `37479c8`, its last sweep to `91ba3699`; the "Dokploy-grade" build before it ended at `4e6168b`. The owner answered seven questions on 29 Dec, and **what he changed is not built yet**: see "The owner's answers of 29 Dec". Where something was only tested with fakes, it says so.
 
 ## What the project is
 
@@ -31,40 +31,59 @@ The owner's previous attempt (`rizzy-harness`, archived) died of scope creep. Ke
 - **Published ports bind to the machine's WireGuard address by default.** Explicit host addresses in Compose are kept.
 - **Outside proxy routes** take one target field: `ip:port`, or a name that defaults to 443/80.
 - **Names of a service** (owner, 2026-12-27): only under a domain of a connected DNS account, or ending in `.lan`, `.home` or `.internal`. `HostnameField` suggests them and names who holds a taken one; `proxies::check_new_name` decides. Outside routes may use any domain. The Cloudflare mark stands beside the name only where a Cloudflare zone holds it.
-- **DNS:** Cloudflare only. Hostinger/Namecheap are disabled placeholders in the picker; don't build them.
+- **DNS:** Cloudflare only. Hostinger/Namecheap are disabled placeholders in the picker; don't build them, and don't remove them (confirmed 29 Dec).
 - **Backups** need an S3 destination; without one the option is greyed out. A same-machine S3 is allowed, with a data-loss warning. Multiple destinations run by priority and each gets a copy. **A service opts in** (owner, 27 Dec): `services.backup_enabled`, off by default. Three levels: the constants in `src/config/backups.rs` (daily, 03:00, keep 3), the project, which copies them when it is made and says how new services start, and the service, which follows its project or has its own. `support/backup_plans.rs` is the only reader of a service's backup columns.
 - **UUIDs, not numeric ids,** in every URL, form value and page prop. Use the ORM, not raw SQL.
 - **One tab for all supported apps** (owner, 24 Dec, reversing a tab per app): `/apps` lists every catalog app with where it can run. T3 Code is managed on `/apps/t3code` (`/ai` redirects there), Authentik on `/sso`, which belongs to Apps and is titled Single sign-on. Installs land in an automatic "Apps" / "AI" project; Garage is no service and lands in none.
 - **Words and looks he chose** (owner, 27 Dec): "Healthy", never "Running"; Healthy, Unhealthy and Down share the pulse in green, red and orange; his own icon and colour for projects, services and servers; right click opens a row's actions; Enter and Space add a tag.
-- **A redeploy keeps the old containers until the new ones are proven** (owner, 27 Dec, "Dokploy logic"), with no setting. The latest ten deploys are kept.
-- **Labels, not environment variables,** say how a container is shown and whether it updates itself (owner's leaning, 27 Dec).
+- **A redeploy keeps the old containers until the new ones are proven** (owner, 27 Dec, "Dokploy logic"), with no setting. The latest ten deploys are kept. What counts as proof changes with his answers of 29 Dec.
+- **Labels, not environment variables,** say how a container is shown and whether it updates itself (his leaning of 27 Dec, confirmed 29 Dec).
 - **MySQL is no longer offered** (owner, 27 Dec). Existing MySQL containers are still recognised and dumped.
 - **Every list is a `DataList`** (owner, 24 Dec): one shared generator with search, filters, filters per column, opt-in columns, paging, and a default grouping wherever a list holds more than one kind of thing. See `DESIGN.md` section 5.
 - **Design is judged on every change:** he wants each page rated for looks, usability and motion, and each new thing rated for whether it fits this project at all.
 - **Dropped, don't build or re-propose:** scheduled API token rotation; installing inside a container (Proxmox LXC) is unsupported.
 - **Parked last:** Nextcloud-like features (files, task boards, mail). That is a second product.
 
+## The owner's answers of 29 Dec
+
+He answered the lead's questions after the last sweep. Where an answer changes something, `main` at `91ba3699` still does it the old way, and the rest of this file describes that.
+
+| Answer | State |
+|---|---|
+| **A health check is the proof of a redeploy.** With one (in the Compose file, or the image's own) the old container goes only once the new one is healthy; otherwise the new one goes and the old one serves on, or is started again where the two can't run together. **Without one** everything is pulled, built and made first, then swapped, and the old one comes back if the new one can't start or exits within seconds. No trial run and no judging by exit code any more. The log and the Compose tab say that without a health check the hub can only tell that it started | To build. Today there is a trial, a container without a check in the file is watched for 5 s or more, and an image's own check counts only where another container waits for it (`service_healthy`) |
+| A service with a fixed port or a writable volume **is away for a moment** at every redeploy | Follows from the rule above. Measured on his machines: requests fail for 2 seconds at most with a good version; one that crashes with a writable volume cost 18 to 65 seconds before the old one ran again |
+| **Ports are checked while he types** a Compose file or a domain: held by another service, not allowed without privileges, or reserved by the hub like 80 | To build. Today the Compose tab knows only the proxy's ports, and the domain form answers when it is sent |
+| **A stopped service keeps its port** until the port is changed or the service or domain is deleted | To build. It reverses `6b20c08`: today a name for another service may take the port of one he stopped |
+| The sidebar entry "Apps" and its page become **"Supported services"**; the address stays `/apps`. The project that catalog installs land in becomes **"Installed apps"** | To build. Existing hubs need their project renamed too (`APPS_PROJECT` in `handlers/app_installs.rs`) |
+| **OpenID Connect only.** SAML and SCIM will not be built | Nothing to do |
+| **Hostinger and Namecheap stay** as placeholders | Nothing to do |
+| A repository file mounted by a relative path **stays refused**; overrides act on the Compose file and on builds | Nothing to do |
+| Automatic updates **replace only what the hub deployed**; others are reported | Nothing to do |
+| His wording was read rightly: labels, not environment variables; the editors resize **by height**; "cleanup job settings" is Settings > Maintenance | Nothing to do |
+| **The older hub images** on the hub's machine may be removed: by ID, never with a prune, and the one that ran before the current one stays | Not done when the last live check ended |
+| **The DNS plugin may be installed on the VPS** by whoever works on the fleet | Not done when the last live check ended, see below |
+
+**Names between containers on the VPS.** Its Podman 4.9.3 uses the old network backend CNI without the plugin `dnsname`, so no container there finds another by name, and the catalog refuses Forgejo, Grafana and Authentik on it. Apps of one container work. The way out, by him or with his leave:
+
+1. On the VPS (Ubuntu 24.04): `sudo apt-get install -y golang-github-containernetworking-plugin-dnsname`. The server check names this package, and apt offered it there on 29 Dec (1.3.1). Don't change the network backend instead: that would delete every container and volume.
+2. "Check server" on its page. The catalog goes by the last check.
+3. A network that is already there stays without DNS until it is removed and a deploy makes it again. A Stop keeps it. Removing the service takes its own network away; the one it shares with standalone project databases (`rizzy-project-…`) the hub never removes, so that one goes by hand. This matters only for services whose containers look for each other or for a project database by name.
+
+Nobody has gone through these steps yet.
+
 ## Decisions made during the build that await the owner's yes
 
-The lead decided these so the build could go on. The owner has not confirmed them. Ask before building on top of one in a way that is hard to undo.
+The lead decided these so the build could go on. The owner has not confirmed them; what he did answer stands above. Ask before building on top of one in a way that is hard to undo.
 
 | Decision | What it means for him | What changing it costs |
 |---|---|---|
-| Panel sign-in is OpenID Connect only; **SAML and SCIM are not built** | Any OIDC provider with an RSA, EC or Ed25519 signing key works. Accounts are made by hand | SAML is a second protocol with its own signature checks (large); Authentik can stand in front of a SAML provider instead. SCIM needs an API that creates accounts, and every account can unlock everything |
 | **An Authentik from before the build counts as incomplete.** "Finish setup" exists only while nobody but `akadmin` and service accounts is in it | What was connected keeps working, nothing new can be connected. If people already have accounts there, the only way is to start over | Loosening `authentik_setup::ready` and `pristine.py`. It gives up the guarantee that the hub knows who the admin is |
 | **`akadmin` is deactivated once the setup is proven**, and the hub never adds or resets an admin | He signs in as the admin he typed. If that password is lost, the way back is a shell in the Authentik container; nobody has rehearsed it | Small in code (`retire_akadmin.py`), but it brings back a second superuser |
 | **Grafana is one per hub** (so is Forgejo) | A second install is refused, naming the machine that has it | One word (`Topology`) in `src/support/catalog.rs`, plus deciding which Grafana gets the proxies' access logs: `proxy_logs::sink` picks one |
 | **A foreign OIDC provider serves panel sign-in only** | Google or another Authentik can open the hub, but is never wired into Grafana, Forgejo or a guarded domain | Large: wiring needs the provider's admin side, which the hub only has for its own Authentik |
 | **An SSO sign-in never unlocks** | After signing in he still types his password, a code or a passkey for anything that touches a server | Small in code, but the second tier would then be only as strong as the identity provider's session |
 | **Own list engine, no TanStack** | Nothing visible. No column resizing or virtual rows | Replacing `resources/js/lib/list.ts` behind `DataList`; the pages would not change |
-| **The catalog tab is called "Apps", at `/apps`** | "Service" already means one Compose file | A rename of the route, the sidebar entry and the copy |
-| **The sidebar has seven entries and Settings**: Home, Projects, Apps, Containers, Servers, Network, Backups | AI, SSO and Git lost their entries. T3 Code and Single sign-on are under Apps, Git accounts under Settings, and the search (Ctrl+K) finds all three | One line each in `layouts/AppLayout.tsx`. If he misses T3 Code, the fit audit suggests a tile on Home rather than a second page |
-
-Questions from the fit audit that only he can answer:
-
-- **Hostinger and Namecheap** stand in the DNS account dialog as "not supported yet". He had them kept as placeholders. The audit rates them 0 of 5 for fit: a list with one working choice is no choice. Remove them, or keep them?
-- **The project that catalog installs land in is called "Apps", like the tab.** The audit suggests "Installed apps". Existing hubs would need their project renamed too (`APPS_PROJECT` in `handlers/app_installs.rs`).
-- **SAML and SCIM** (first row above) were part of the Dokploy sign-in features he asked for by name, so tell him plainly that they are missing.
+| **The sidebar has seven entries and Settings** ("Apps" gets its new name): Home, Projects, Apps, Containers, Servers, Network, Backups | AI, SSO and Git lost their entries. T3 Code and Single sign-on are under Apps, Git accounts under Settings, and the search (Ctrl+K) finds all three | One line each in `layouts/AppLayout.tsx`. If he misses T3 Code, the fit audit suggests a tile on Home rather than a second page |
 
 Two things he should know, not decisions but consequences:
 
@@ -73,15 +92,11 @@ Two things he should know, not decisions but consequences:
 
 ## Decisions of round 2 that await the owner's yes
 
-Built on 27 and 28 Dec with these defaults. The first, fourth and fifth are where his request is met only in part (R17, R18, R22). "His words" means that it does what he wrote and he should know what follows from it.
+Built on 27 and 28 Dec with these defaults. He was not asked about them on 29 Dec or left them open, so they are still only defaults. "His words" means that it does what he wrote and he should know what follows from it.
 
 | Decision | What it means for him |
 |---|---|
-| A service with a fixed port or a writable volume **is away for a moment** at every redeploy | Two containers can't hold one port or write one data volume. Measured on his machines: requests fail for 2 seconds at most with a good version. A container that ignores the signal to stop takes 10 seconds more, but answers meanwhile. With a writable volume a bad version is only found out after the old container stopped: 18 to 61 seconds there, then the old one runs again. Here "must remain running" is not met to the letter. Without such a volume the trial below finds most bad versions while the old one still runs |
-| A new version without a data volume is **started once as a trial** first | Its start-up work runs twice. No trial when a service it depends on changes too or the file adds a service. An app that ends once with code 0 after its set-up is refused while an old version runs; the log names the ways out: `restart: on-failure`, or Stop, then Deploy. One that publishes a port may not end with code 0 under `on-failure` either |
 | While an old and a new container both run, **neighbours reach either** | A request from another container of the service can get the old or the new version for a few seconds |
-| **Overridden repository files** act on the Compose file and on builds only | A repository file mounted by a relative path (`./nginx.conf:/etc/nginx/nginx.conf`) is still refused, unlike in Dokploy: such a file has to go into an image or a volume. Mounting them is a feature of its own |
-| **Automatic updates replace only what the hub deployed** | He asked for updates of any container that has them switched on. One he started by hand with the label is only reported, never updated: the hub has no recipe to make it again |
 | An update **waits for a good backup** when the last one of a service that is backed up failed, and never installs again what he rolled back from | "Update now" still does both |
 | A container that keeps data in **a volume nobody named** loses it whenever a deploy replaces the container, as before | The Compose tab and the log warn, automatic updates leave it alone, "Update now" waits 8 seconds and says what goes |
 | **Podman before 5.1** can start the old and the new container together after a reboot in the middle of a deploy | True for his VPS (4.9.3). Deploys work there with a warning; nothing that keeps data is updated by itself. A failed deploy that can't take its new container away there keeps the service busy until it can. Newer Podman ends all of it |
@@ -90,10 +105,9 @@ Built on 27 and 28 Dec with these defaults. The first, fourth and fifth are wher
 | **An upload needs S3 storage**, like every backup | Without a storage it is refused with the reason |
 | The **8 seconds** before a restore that doesn't fit are the page's | The hub holds a request to what it agreed to (`accepts`), not to the wait |
 | **A service's name must be under a domain he added** | One whose DNS is elsewhere can't be given to a service any more; existing ones keep working. Outside routes take any name. There is no list of domains kept by hand |
-| `"80"` alone in a Compose file **means port 80 of the machine** (his words) | It used to get a random port. The proxy holds 80 and 443, so such a deploy is refused with the line to write |
+| `"80"` alone in a Compose file **means port 80 of the machine** (his words) | It used to get a random port. The proxy holds 80 and 443, so such a deploy is refused with the line to write. Being told while he types is part of his answers above |
 | **Down is orange, Unhealthy red** (his words) | Down is the worse one. Lists put Unhealthy before Down |
 | **No red, amber or orange** for projects, services and servers | A name in them reads as an alarm |
-| "Resizable in horizontal" was read as **the height** of the editors | Their width follows the page |
 | **Dates are in English** with 24 hours, whatever the browser speaks | Like the text around them |
 | "Only the latest 10": **ten deploys**, and stops and restores as long as they are newer than the tenth | The version that runs stays on record even when it is older |
 | The newest **MariaDB** is preselected, though it is often a short-lived line | Lines with long support are marked in the list |
@@ -101,7 +115,6 @@ Built on 27 and 28 Dec with these defaults. The first, fourth and fifth are wher
 | **No free Traefik text** for a middleware of his own, only typed ones | One file Traefik can't read freezes every route, sign-ins included. A kind that is missing has to be built |
 | **`git` runs inside the hub** for public links | It reads any `http(s)` address, also in his home network, and keeps no copy |
 | **Another repository gets a new webhook secret** | After he points a service at another repository he has to set the webhook up there again. Otherwise pushes to the old one would go on deploying the service. The same repository by another way keeps its secret, as long as the hub can tell that it is the same |
-| **A stopped service gives up its port** to a new name | Unless he stopped Blog, a name for another service on Blog's port is refused, also when Blog has failed. Once he stopped Blog it is saved, and opens Blog again if Blog is deployed there again; the hub says so both times |
 
 ## The closing fix round (28 Dec, `882d27f` to `37479c8`)
 
@@ -114,12 +127,20 @@ GPT reviewed the deploys (25 findings) and the web side (22), Gemini the operati
 - **Git sources:** a login in an address was kept in the session and the access log; a new repository kept the old webhook secret; a fetch could overwrite a source changed meanwhile.
 - **Interface:** Environment opened by itself with passwords in it; `sub.examplepage` was refused while being typed; a project said Daily where Backups said Too old; small links on a phone; ticks lost without a question; bookmarks only editable by right click.
 
+## The last sweep (28 and 29 Dec, `37479c8` to `91ba3699`)
+
+Two live checks on his fleet, a review of the interface, and the fixes for what they found:
+
+- **Deploys:** the server check `names`, a line in the deploy log and the catalog's refusal tell when containers can't find each other by name. A new `.internal` name replaces only containers that mention it, and the log names the others that lack it. The time a service was down counts from the end of its old container.
+- **Home:** a server or deployment in trouble is never folded away behind healthy ones, and a service's last failed deploy stays until something of that service succeeds. Cards leave out whole lines in a low window. "Edit bookmarks" is a switch, no longer one long menu.
+- **Phone and lists:** links that stand alone have 44px without making headers loose (`tap-links`), a database backup that is too old shows in its row, a failure's cause shows in two lines with its end (`ui/Cause`).
+
 ## How the owner works
 
 - Wants blunt, unsugarcoated critique. Push back on weak ideas.
 - Standing permission: build from the backlog freely, "as a co-owner", and merge PRs yourself once CI is green. GitHub auto-merge is disabled on the repo, so merge through the API.
 - Home/startpage follow-ups and the whole December build were pushed straight to `main` without PRs at his request. Other work went through PRs.
-- After each push to `main`, the hub's test VM gets the new image (`ghcr.io/lyuksovannyy/rizzy-hub:latest`, built by `.github/workflows/image.yml`), then the user units `rizzy-hub.service` and `rizzy-hub-scheduler.service` restart. Never `podman system prune` there.
+- After each push to `main`, the hub's test VM gets the new image (`ghcr.io/lyuksovannyy/rizzy-hub:latest`, built by `.github/workflows/image.yml`), then the user units `rizzy-hub.service` and `rizzy-hub-scheduler.service` restart. Never `podman system prune` there. Each update leaves the replaced image behind (about 0.4 to 0.5 GB); five lay there unused on 29 Dec with 3 GB of disk free, room for about one more update.
 - He allows free use of his test domain and his two test nodes. On his VPS, don't touch the mail server. Ask before anything irreversible on his machines (deleting partitions, data).
 
 ## Layout in one screen
@@ -198,7 +219,7 @@ GPT reviewed the deploys (25 findings) and the web side (22), Gemini the operati
 
 - **`DataList`** (`components/ui/list/DataList.tsx`; props documented in `ui/list/types.ts`, example and checklist in the appendix of `DESIGN.md`). An `id` is unique and never renamed: it names the URL parameters and the stored preferences. Two lists with different columns need two ids (`deployments`, `service-deployments`).
 - **Server lists** (`support/lists.rs`). Take `asked: ListQuery` as a handler argument, declare columns, answer with `Paged<T>`. What isn't declared is ignored; a filter value nobody knows matches nothing. Use `sortable_text` for names (SQLite puts capitals first) and filter by UUID where names can repeat. Examples: `handlers/deployments.rs`, `dump_backups.rs`, `service_backups.rs`.
-- **Shared parts** (`components/ui/` unless a path is given): `SearchField` for every search, `useOptions` with `OptionList` or `base/autocomplete` for lists under a field, `Time` for every date, `Status` and `StatusCounts`, `EntityIcon` and `EntityName`, `servers/MachineName`, `containers/ContainerName`, `IconPicker` and `ColorPicker` (`LookFields` is both), `TagField`, `ListCard`, `FitRow` ("+N"), `WaitButton` or `confirm({ wait })`, `CodeEditor`, `DialogFor`, `network/HostnameField` (fed by `GET /hostnames`), `network/CloudflareMark`, `network/MiddlewareFields`. A `Dialog` with a `CodeEditor` in it needs `dirty`: it can't see text typed into Monaco. It does see ticks, radios and selects. A button that goes on against a warning names it with `describedBy`. A link that stands alone gets the class `tap-links` around it, for a finger's height. Downloads go through `download()`, never a bare link.
+- **Shared parts** (`components/ui/` unless a path is given): `SearchField` for every search, `useOptions` with `OptionList` or `base/autocomplete` for lists under a field, `Time` for every date, `Status` and `StatusCounts`, `EntityIcon` and `EntityName`, `servers/MachineName`, `containers/ContainerName`, `IconPicker` and `ColorPicker` (`LookFields` is both), `TagField`, `ListCard`, `FitRow` ("+N"), `WaitButton` or `confirm({ wait })`, `CodeEditor`, `DialogFor`, `network/HostnameField` (fed by `GET /hostnames`), `network/CloudflareMark`, `network/MiddlewareFields`, `Cause` for the reason of a failure in a list, `sso/RefusedMachines` for machines that can't take an app, with one reason said once. A `Dialog` with a `CodeEditor` in it needs `dirty`: it can't see text typed into Monaco. It does see ticks, radios and selects. A button that goes on against a warning names it with `describedBy`. A link that stands alone gets the class `tap-links` around it, for a finger's height; `tap-lines` keeps lines of such links apart, `tap-shared` divides a row between its name and a link under it (`DESIGN.md` section 9). A list's grouping can give a group a `link` and a `detail`; a `detail` with nothing to say is null, or it keeps an empty line. Downloads go through `download()`, never a bare link.
 - **Saving a service:** whatever writes its name, look or backup settings names `updated_at` in the `update!`, or a dead service reads Healthy until the next look.
 - **Bringing a stack to rest:** `hub_ops::Standstill` (`moving()` until it answers none), never `is_running()`: a crash-looping container is started again by its engine. End helpers first with `Containers::remove_helpers` (a deploy: `close_files`).
 - **Which file counts:** what runs is `rollbacks::current` or `backup_identity::Running`, what is saved is `services.compose`. Backups and automatic updates go by the first. `databases::links(service).stack(service)` parses with the variables of the project's databases; `service.stack()` doesn't know them.
@@ -295,23 +316,37 @@ GPT reviewed the deploys (25 findings) and the web side (22), Gemini the operati
   - Volumes of stopped services: files and terminal on the servers, files on the hub's machine.
   - Host names, the port pair, the Cloudflare mark at Cloudflare, every kind of middleware, a guarded domain and a guarded outside route asked every 100 ms from before they existed (never the page), an outpost stopped (503) and removed.
   - A public repository and a Forgejo one with overrides, a build with an overridden Dockerfile on a server, Redis and Valkey, names and icons from the repository and from a volume.
-  - It found five defects, all fixed since (`b5be4d7`, `8b0bc89`, `f51fd66`, `27cf2af`, `d9ebef5`) and tested on a development machine. The fleet ran `4d53062` then, so neither these nor anything of the closing fix round was seen there.
+  - It found five defects, all fixed since (`b5be4d7`, `8b0bc89`, `f51fd66`, `27cf2af`, `d9ebef5`) and seen fixed in the next round.
+- 28 Dec, `a4beaa9`, the recheck after the closing fix round:
+  - The three new migrations, on a copy first; 170 page loads without an error.
+  - The hub killed while it stopped an old container with a volume (all three machines), while a new one was being proven, and while it removed the old ones: finished or undone by itself within a minute and a half, never two containers on one volume, data intact.
+  - On the second VM a cancel after the switch, a rollback, a paused old container paused again, and a one-shot job that fails and so fails the deploy. A crashing version on the VPS, with the old container back.
+  - A version that ends at once with code 0 beside a fixed port, refused without touching the old one. A patch update and a held-back image, by the scheduler.
+  - A volume's terminal on the hub's machine, closed by a restore; a deploy beside another service's backup of a shared volume; a storage that refuses, said as failed.
+  - A name refused on another service's port; middlewares kept by an edit that doesn't mention them; a guarded name and its outpost stopped, asked about 2580 times, never the page.
+  - It found three defects, fixed since and seen fixed in the next round.
+- 29 Dec, `0ad124e4`, the last check. The fleet ran this version when it ended:
+  - The update without a migration; 242 page loads without an error, the public sites unchanged.
+  - The server check on all three machines: only the VPS has no DNS between containers, with the right package named. A deploy there says so in its log, and the catalog refuses the three apps of several containers.
+  - A neighbour that a new `.internal` name leaves alone, one that mentions it and is made again, and the log line for both.
+  - The time a service was down on all three machines, 0.3 to 1.9 s of failed requests.
+  - Home's rows in trouble with a really failed deploy; an unreachable server only with invented data in the browser.
+  - It found one defect in Home's deployments and three small ones in looks, fixed since (next list).
 
 **Against real software on a development machine:** the suites in the table above, on Podman; most of the `hub-ops` ones on Docker too. After the closing fix round (at `c2d0eb0`) 18 of the ignored tests were run again on Podman 6.2 (rollout, helpers, volume restore, volume files), and the four MariaDB ones on MariaDB 11.8. Docker was not.
 
 **No proof on a real machine as of this writing:**
 
 - Anything of either round on a live **Docker** server: no server of the fleet runs it.
-- **Every fix after `4d53062`**: the five above and the whole closing fix round, with its three migrations on the real database. First of all: kill the hub while it stops an old container with a volume, and see that one container comes back. Then a version that ends at once with code 0 beside a fixed port, a volume's terminal on the hub's own machine, and a deploy that fails on the VPS (Podman 4.9).
-- A hub killed while it removes the old containers, and a machine unplugged for more than an hour between the switch and the end. The hub must finish or undo the deploy by itself, tell once, and never remove the `next.` container that serves. `tests/rollout_recovery.rs` has these cases against a stand-in.
-- The fixes for what the live recheck of `a4beaa9` found (28 Dec), none of them seen on the fleet: the server check `names` and the line in the deploy log for a Podman whose networks have no DNS (the VPS: CNI without the plugin `dnsname`, so an app can't find its database by name there until the owner installs it and the networks are made again); a neighbour that a new `.internal` name no longer restarts; the time a service was down counted from the end of the old container. What `podman info` says of a missing plugin on 4.9 was read in its source, not tried.
-- The fixes for what the last live check and the last design review of `0ad124e4` found (29 Dec), none of them seen on the fleet: Home's Recent deployments keeps a service's last failure, however many other deploys came after it, until something of that service succeeds; Home's number cards, Status and This machine leave out whole lines in a low window; and on a phone a widget without background no longer loses its first letter, a bookmark of the minimal bar is 44px, and a stack's header in Containers has no empty line. All were tried on a development machine with sample data.
-- A rollback and a cancel on a remote server.
-- A `.lan` name looked up by a device on the home network. The root helper on the hub's machine is from 13 Dec and can't open port 53; the owner has to run the command Local DNS shows. Also more than one DNS server, and passing names on to a second home, which only the suite has.
+- **What was fixed after `0ad124e4`** (29 Dec): Home keeps a service's last failed deploy, however many others came after it, until something of that service succeeds; Home's number cards, Status and This machine leave out whole lines in a low window; and on a phone a widget without background no longer loses its first letter, a bookmark of the minimal bar is 44px, and a stack's header in Containers has no empty line. All were tried on a development machine with sample data.
+- The DNS plugin on the VPS: installing it, a network made again, and an app of several containers there.
+- A machine that goes silent during a deploy, or is unplugged for more than an hour between the switch and the end. The hub must finish or undo the deploy by itself, tell once, and never remove the `next.` container that serves. `tests/rollout_recovery.rs` has these cases against a stand-in.
+- From the closing fix round: a backup deleted while it is restored, a service removed together with its backups, a DNS account that refuses a change, two accounts with one zone, one repository switched between a public link and an account, and two tabs saving at once.
+- A `.lan` name looked up by a device on the home network. The root helper on the hub's machine is from 13 Dec and can't open port 53; the owner has to run the command Local DNS shows. Also more than one DNS server, and passing names and raw ports on to a second home network, which only the suite has.
 - The nightly cleanup, and the 03:00 backups with the new code.
 - A big upload on the fleet, and one to a second hub. An image built by hand under a registry's name. The helper image handed over by the hub.
 - Deleting images and volumes on a remote server from their pages.
-- An unreachable server or a full disk noticed for real, and any message to a real ntfy, Telegram or Discord.
+- An unreachable server or a full disk noticed for real, on Home and by an alert, and any message to a real ntfy, Telegram or Discord.
 - The refusal to import into an Authentik that isn't ready (that one was ready the whole time), and a fresh Authentik set up from `/sso` on the fleet.
 - A successful app install from `/apps`, and uninstalling a real T3 Code or Garage.
 - Moving an outside route to another proxy, and removing a proxy whose names move.
@@ -322,18 +357,24 @@ GPT reviewed the deploys (25 findings) and the web side (22), Gemini the operati
 
 ## Open work and weak spots
 
-Nothing is in progress. In rough priority:
+In rough priority:
 
-1. **Prove the rest on real machines** (the list above).
+1. **Build the owner's answers of 29 Dec** (the rows marked "To build"): the redeploy rule, the port check with the stopped service that keeps its port, and the two new names. Nothing of it is on `main`. After that, prove the rest on real machines (the list above).
 2. **Known defects.** Those the live rounds found are fixed in the code. What is left:
+   - The log of a failed deploy doesn't say how long the service was away, though requests failed for more than 55 s in one that crashed (29 Dec, second VM).
    - A container that falls over after the deploy's watch ended (5 s for one that never restarted) isn't noticed by its deploy, so the old version doesn't come back. The health watch tells of it later.
    - A Docker container with restart policy `no` or `on-failure` that was stopped by hand and exits non-zero still shows as failed: Docker doesn't say who stopped it.
    - Removing a service deletes its deployment history (`deployments.service_id` cascades). Keeping it needs a nullable key and the names on the row.
    - `service_sign_ins.rs` (Disconnect) unlinks an app before it claims the deploy; `sso_wiring.rs` does it the right way round.
    - A service made only of one-shot jobs gets one "is down" alert.
    - Changing a server's address keeps the old machine's samples in its chart.
-3. **Interface.** One reviewer scored it at `c2d0eb0`, in Chrome with sample data: looks 8.6, usability 8.9, motion 8.8 (8.4, 8.7 and 8.8 before the second round), no high defect. Never seen: a finished Authentik setup, a real phone, a screen reader, Firefox or Safari.
-   Open from that review, the first one medium: Home's Servers widget shows the first servers by name, age or his order and can fold away the one in trouble, with no word of it. On a phone: a database backup that is too old shows only behind Details; some links are still under 44px (the server on Single sign-on, Manage on a server's page, addresses on service cards); and the taller links of the fix round make the service header, Apps cards and Containers' group headers loose. Also blank space in project cards, three-line cells on Single sign-on, and "Edit bookmarks" as one long menu.
+3. **Interface.** One reviewer scored it at `0ad124e4`, in Chrome with sample data: looks 8.7, usability 8.9, motion 8.8 (8.6, 8.9 and 8.8 at `c2d0eb0`), no high defect, one medium. Home is the weakest page (7.8, 8.4, 8.5). Never seen: a finished Authentik setup, a real phone, a screen reader, large text in that last pass, Firefox or Safari.
+   The medium one, Home cutting text through its letters in windows about 800px high, was fixed afterwards (`31bdd13e`) and has not been scored again. Still open, all low:
+   - Home: no words say what "Edit bookmarks" does and Escape doesn't leave it, a group's button touches the first bookmark under it, and a focused bookmark in the last visible row lies half under the fade. In low windows the board scrolls (98px at 1366x768, on purpose), and 14px at 1440x900, where it is meant to fit. On a phone Recent deployments cuts names to about nine letters.
+   - Containers on a phone: "Open service" takes a column of its own, so a long name in a group's header breaks in two.
+   - Proxies at 1024px says a bare "now" beside an error, where a phone says "Pushed now".
+   - Up to about 74px of blank space in project cards, and one service takes a whole row of the grid.
+   - "Repository files" on the Compose tab is a heading over a sentence when nothing can be edited.
    Known and left: the editors can't be made wider; Git accounts can't be edited; closing an old Forgejo's registration is a manual edit; most SSH errors are shown as `ssh` words them. From the fit audit: taking something out of the hub without touching its server has several names, and installing on one server still has a review step that mostly repeats the form.
 4. **Limits to know:**
    - Deploys: a Git service gets the branch head again on its next push. Deployments from before 26 Dec have no snapshot. A hub that stops before a deploy made its first container fails that deploy; later it finishes or undoes it, within about a minute of being back. A step under way is never cut off. A service with a fixed port or a writable volume is away between the stop of its old container and the start of the new one; the log says for how long, and how long the old one took to stop when that was a second or more: it may have answered meanwhile. Podman before 5.1 can't change a restart policy, so there a reboot can start both from the moment the new container is made. An app that ends once with code 0 and is then started again by its policy is refused by its trial. An undo takes the watch time longer, because what came back is watched too. The look at whether containers stay up makes every deploy with a container that has no health check about 5 s longer. Ownership is checked just before a step, so one already begun still finishes.
