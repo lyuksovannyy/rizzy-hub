@@ -78,3 +78,31 @@ test('an error marks the field once it is left', () => {
     finding = { ...taken, severity: 'warning' };
     expect(input()['aria-invalid']).toBeUndefined();
 });
+
+test('the open list repeats the line it covers, and goes once it has nothing to add', () => {
+    staged.on = true;
+    let props = field({ value: '', ports: ['8084:3001'] });
+    const draw = stage(() => PortField({ ...props, onChange: (value) => (props = { ...props, value }) }));
+    const input = () => elementsIn(draw()).find(({ type }) => type === Autocomplete)!.props;
+    const offered = () => input().options.map(({ key }: { key: string }) => key);
+    const type = (value: string) => {
+        input().onOpenChange(true);
+        input().onChange(value);
+    };
+
+    type('80');
+    props = { ...props, finding: taken };
+    expect(offered()).toEqual(['8084:3001']);
+    expect(input().notice.props.finding).toBe(taken);
+
+    type('8085');
+    expect(offered()).toEqual([]);
+    type('8084:3001');
+    expect(offered()).toEqual([]);
+    // Opened by its button it offers everything again.
+    input().onOpenChange(true);
+    expect(offered()).toEqual(['8084:3001']);
+
+    props = { ...props, value: '8084:1', finding: null };
+    expect(input().notice).toBe('The Compose file publishes 8084:3001.');
+});

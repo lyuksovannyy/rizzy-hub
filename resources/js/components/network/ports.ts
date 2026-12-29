@@ -33,6 +33,13 @@ export const offeredPorts = (ports: string[], protocol: Protocol) =>
         .filter(({ more, elsewhere }) => more === 0 && !elsewhere)
         .map(({ host, container }) => `${host}:${container}`);
 
+/** The offered pairs that what is typed may still become. A pair typed to its end needs no list. */
+export function continuing(typed: string, offered: string[]): string[] {
+    const found = offered.filter((pair) => pair.includes(typed.replace(/\s/g, '')));
+
+    return found.length === 1 && found[0] === typed ? [] : found;
+}
+
 /**
  * The full pair for what is typed, as the hub settles it: one number means the pair the Compose file
  * publishes on it, or both sides of a new one. Null when it isn't a port.

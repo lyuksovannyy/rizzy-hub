@@ -14,14 +14,23 @@ export function FindingSign({ severity }: Pick<PortFinding, 'severity'>) {
     );
 }
 
-/** What the hub has against a typed port, in the one line under its field. */
-export default function PortFindingLine({ id, finding }: { id: string; finding: PortFinding }) {
+/** What the hub has against a typed port. */
+export function FindingText({ finding }: { finding: PortFinding }) {
     return (
-        <p id={id} className={cn('mt-1.5 flex gap-1.5 text-xs', findingTone[finding.severity])}>
+        <span className={cn('flex gap-1.5', findingTone[finding.severity])}>
             <span className="flex h-[1lh] shrink-0 items-center">
                 <FindingSign severity={finding.severity} />
             </span>
             <span className="min-w-0">{finding.message}</span>
+        </span>
+    );
+}
+
+/** The same in the one line under the port's field. */
+export default function PortFindingLine({ id, finding }: { id: string; finding: PortFinding }) {
+    return (
+        <p id={id} className="mt-1.5 text-xs">
+            <FindingText finding={finding} />
         </p>
     );
 }
