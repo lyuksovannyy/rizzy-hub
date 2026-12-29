@@ -380,6 +380,7 @@ impl Site {
         let place = address.map_or(At::Everywhere, |address| At::One(address.into()));
         let mut services = services_on(placement).await?;
         let (tenants, wishes) = tenants(&services, address).await?;
+        let databases = standalone_databases(placement, place).await?;
         // One that only wants to come here has its names here then, but what it published here before it
         // left is somebody else's by now.
         if let Some(asker) = asker.filter(|asker| services.iter().all(|service| service.id != asker.id)) {
@@ -391,7 +392,12 @@ impl Site {
         if let Some(server) = &server {
             proxy = Proxy::query().filter(Proxy::server_id.eq(server.id)).first().await?;
             if let Some(proxy) = &proxy {
-                itself = held_by_proxy(proxy, server).await?;
+                let published = tenants.iter().flat_map(|tenant| &tenant.claims);
+                let published: Vec<Claim> = published
+                    .chain(databases.iter().map(|(_, claim)| claim))
+                    .copied()
+                    .collect();
+                itself = held_by_proxy(proxy, server, &published).await?;
             }
             if server.wg_gateway {
                 let claim = Claim::one(Protocol::Udp, At::Everywhere, wireguard::LISTEN_PORT);
@@ -415,7 +421,7 @@ impl Site {
             },
             garages,
             tenants,
-            databases: standalone_databases(placement, place).await?,
+            databases,
             names: match address {
                 Some(address) => names_of(&services, address).await?,
                 None => Vec::new(),
@@ -463,7 +469,8 @@ impl Site {
     }
 }
 
-async fn held_by_proxy(proxy: &Proxy, server: &Server) -> laravel::Result<Vec<Held>> {
+/// `published` is what services and databases have there: the next push leaves it to them.
+async fn held_by_proxy(proxy: &Proxy, server: &Server, published: &[Claim]) -> laravel::Result<Vec<Held>> {
     let mut held: Vec<Held> = WEB
         .map(|port| Held::sure(Holder::Proxy, Claim::one(Protocol::Tcp, At::Everywhere, port)))
         .into();
@@ -478,6 +485,9 @@ async fn held_by_proxy(proxy: &Proxy, server: &Server) -> laravel::Result<Vec<He
     }
     for raw in proxies::raw_ports(proxy, server).await? {
         let claim = Claim::one(raw.protocol, raw.bind.into(), raw.port);
+        if raw.gives_way && published.iter().any(|held| held.meets(&claim)) {
+            continue;
+        }
         held.push(Held::sure(Holder::ProxyFor(raw.hostname), claim));
     }
 

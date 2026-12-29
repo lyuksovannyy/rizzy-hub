@@ -1456,3 +1456,48 @@ async fn a_remote_service_from_before_the_snapshots_holds_its_port(_app: Applica
 
     Ok(())
 }
+
+/// The next push leaves the port to the service, so until then it isn't the proxy's either.
+#[laravel::test]
+async fn a_lan_name_no_push_has_opened_yet_takes_no_port_of_a_service(_app: Application) -> laravel::Result<()> {
+    let (server, _) = home("unpushed").await?;
+    let mut proxy = proxy_on(&server, Some("192.168.1.5")).await?;
+    update!(proxy {
+        off_wireguard: Some(HeldPorts {
+            opened: Some(Vec::new()),
+            ..HeldPorts::default()
+        })
+    })
+    .await?;
+    let blog = service("Blog", &publishing("5432:5432")).await?;
+    let notes = service("Notes", &publishing("5432:5432")).await?;
+    let lan = create!(ServiceDomain {
+        service_id: Some(notes.id),
+        proxy: &proxy,
+        hostname: "db.lan",
+        protocol: "tcp",
+        scope: "lan",
+        port: 9000,
+        public_port: 5432,
+    })
+    .await?;
+    let refusals = async |service: &Service| proxy_ports::refusals(service, &service.stack()?).await;
+    let for_the_name = "Port 5432 on home belongs to the proxy, for db.lan.";
+
+    assert!(refusals(&blog).await?[0].starts_with(for_the_name), "nobody has it yet");
+    did(&blog, "deploy", "succeeded").await?;
+    assert!(refusals(&blog).await?.is_empty());
+    assert!(refusals(&notes).await?[0].starts_with("Port 5432 on home belongs to Blog."));
+
+    // What the proxy has already it keeps until a push.
+    update!(proxy {
+        off_wireguard: Some(HeldPorts {
+            opened: Some(vec![(lan.id, 5432)]),
+            ..HeldPorts::default()
+        })
+    })
+    .await?;
+    assert!(refusals(&blog).await?[0].starts_with(for_the_name));
+
+    Ok(())
+}

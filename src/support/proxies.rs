@@ -702,6 +702,9 @@ pub struct RawPort {
     pub port: u16,
     pub bind: Bind,
     pub hostname: String,
+    /// A LAN port on the WireGuard address that the last push didn't open there: a service or a database
+    /// that has it keeps it (`leave_ports_of_services`).
+    pub gives_way: bool,
 }
 
 /// Every raw port the proxy on `server` holds, those it passes on for others included, as far as
@@ -731,15 +734,18 @@ pub async fn raw_ports(proxy: &Proxy, server: &Server) -> laravel::Result<Vec<Ra
         }
         let on_wireguard = config.wg_address.map(Bind::Address);
         for bind in config.bind_addresses(&route) {
+            let is_shared = route.scope == Scope::Lan && Some(bind) == on_wireguard;
             // Before its first push by a hub that knows of them, no LAN port was on WireGuard.
-            if route.scope == Scope::Lan && Some(bind) == on_wireguard && proxy.off_wireguard.is_none() {
+            if is_shared && proxy.off_wireguard.is_none() {
                 continue;
             }
+            let opened = (domain.id, domain.public_port);
             ports.push(RawPort {
                 protocol: route.protocol,
                 port: route.public_port,
                 bind,
                 hostname: domain.hostname.clone(),
+                gives_way: is_shared && held.opened.as_ref().is_some_and(|ports| !ports.contains(&opened)),
             });
         }
     }
@@ -757,6 +763,7 @@ pub async fn raw_ports(proxy: &Proxy, server: &Server) -> laravel::Result<Vec<Ra
                     port: relay.public_port,
                     bind: Bind::Address(address),
                     hostname: relay.hostname,
+                    gives_way: false,
                 }),
         );
     }
