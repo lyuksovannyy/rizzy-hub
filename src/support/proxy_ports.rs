@@ -213,21 +213,26 @@ fn shown(protocol: Protocol, port: u16) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum At {
     Everywhere,
+    /// One address, or every one of its family: Podman and Docker open `0.0.0.0` for IPv4 alone and
+    /// `[::]` for IPv6 alone.
     One(IpAddr),
 }
 
 impl At {
     fn meets(self, other: Self) -> bool {
-        self == other || self == Self::Everywhere || other == Self::Everywhere
+        match (self, other) {
+            (Self::One(one), Self::One(other)) => {
+                let is_every = one.is_unspecified() || other.is_unspecified();
+                one == other || (is_every && one.is_ipv4() == other.is_ipv4())
+            }
+            _ => true,
+        }
     }
 }
 
 impl From<IpAddr> for At {
     fn from(address: IpAddr) -> Self {
-        match address.is_unspecified() {
-            true => Self::Everywhere,
-            false => Self::One(address),
-        }
+        Self::One(address)
     }
 }
 
@@ -503,7 +508,14 @@ fn hub_itself(server: Option<&Server>) -> Vec<Held> {
     let known: Vec<Held> = listens
         .iter()
         .filter_map(|at| at.parse::<SocketAddr>().ok())
-        .map(|at| Held::sure(Holder::Hub, Claim::one(Protocol::Tcp, at.ip().into(), at.port())))
+        .map(|at| {
+            // `podman port` writes 0.0.0.0 for a port of both families too.
+            let place = match at.ip().is_unspecified() {
+                true => At::Everywhere,
+                false => At::One(at.ip()),
+            };
+            Held::sure(Holder::Hub, Claim::one(Protocol::Tcp, place, at.port()))
+        })
         .collect();
     if !known.is_empty() {
         return known;
@@ -1079,17 +1091,13 @@ impl Machine {
         twice
     }
 
-    /// Whether two entries of one service publish a port as one: on IPv4 and on IPv6, which is how that
-    /// is written, or on the very same address, which Podman takes for a repetition and Docker refuses.
+    /// Whether two entries of one service publish a port as one, on the very same address: Podman takes
+    /// that for a repetition and Docker refuses it.
     fn is_one_port(&self, one: &Mapping<'_>, other: &Mapping<'_>, port: u16) -> bool {
-        let (here, there) = (one.host_ip(self.wireguard), other.host_ip(self.wireguard));
-        let everywhere = |address: Option<IpAddr>| address.filter(IpAddr::is_unspecified);
-        let families = [here, there].map(|address| everywhere(address).map(|address| address.is_ipv4()));
-
-        one.behind(port).is_some()
+        self.runtime == Runtime::Podman
+            && one.host_ip(self.wireguard) == other.host_ip(self.wireguard)
+            && one.behind(port).is_some()
             && one.behind(port) == other.behind(port)
-            && (matches!(families, [Some(one), Some(other)] if one != other)
-                || (self.runtime == Runtime::Podman && here == there))
     }
 
     /// Whether the last good deploy had this port in two of its services as well: a job that has ended
@@ -1499,14 +1507,16 @@ mod tests {
             ("8080:80", "10.213.7.2:8080:3000/TCP", true),
             ("8080:80", "8080:80/udp", false),
             ("8080:80", "0.0.0.0:8080:80", true),
-            ("8080:80", "[::]:8080:80", true),
+            ("8080:80", "[::]:8080:80", false),
+            ("0.0.0.0:8080:80", "[::]:8080:80", false),
+            ("[::1]:8080:80", "[::]:8080:80", true),
             ("8080:80", "127.0.0.1:8080:80", false),
             ("127.0.0.1:8080:80", "0.0.0.0:8080:80", true),
             ("192.168.1.5:8080:80", "8080:80", false),
             ("192.168.1.5:8080:80", "192.168.1.5:8080:81", true),
             ("[::1]:8080:80", "[::1]:8080:80", true),
             ("[::1]:8080:80", "[fd00::5]:8080:80", false),
-            ("[fd00::5]:8080:80", "0.0.0.0:8080:80", true),
+            ("[fd00::5]:8080:80", "0.0.0.0:8080:80", false),
             ("9000-9002:1-3", "9002:80", true),
             ("9000-9002:1-3", "9003:80", false),
         ] {
@@ -1514,9 +1524,11 @@ mod tests {
             assert_eq!(claim(other).meets(&claim(one)), meets, "{other} and {one}");
         }
 
-        // Without a WireGuard address a service listens everywhere.
+        // Without a WireGuard address a service listens everywhere, and so does the proxy.
         let bare = Mapping::parse("8080:80").unwrap().claim(None).unwrap();
-        assert!(bare.meets(&claim("127.0.0.1:8080:80")));
+        for one in ["127.0.0.1:8080:80", "[::]:8080:80", "0.0.0.0:8080:80", "[::1]:8080:80"] {
+            assert!(bare.meets(&claim(one)), "{one}");
+        }
     }
 
     #[test]
@@ -1641,11 +1653,19 @@ mod tests {
             ..vps()
         };
         let twice = "Port 8080 is published twice by web. Write 8081:80 under ports of web.";
-        // One port on IPv4 and IPv6 is written like this.
-        let both = ["0.0.0.0:8080:80", "[::]:8080:80"];
-        assert!(said(&vps(), &both).is_empty() && said(&docker, &both).is_empty());
+        // One port on IPv4 and IPv6 is written like this, and each may lead somewhere else.
+        for both in [
+            ["0.0.0.0:8080:80", "[::]:8080:80"],
+            ["0.0.0.0:8080:80", "[::]:8080:81"],
+            ["8080:80", "[::]:8080:80"],
+        ] {
+            assert!(
+                said(&vps(), &both).is_empty() && said(&docker, &both).is_empty(),
+                "{both:?}"
+            );
+        }
         assert_eq!(
-            said(&vps(), &["0.0.0.0:8080:80", "[::]:8080:81"]),
+            said(&vps(), &["[::1]:8080:80", "[::]:8080:81"]),
             ["Port 8080 is published twice by web. Write [::]:8081:81 under ports of web."]
         );
         for repeated in [["8080:80", "8080:80"], ["8079-8081:79-81", "8080:80"]] {

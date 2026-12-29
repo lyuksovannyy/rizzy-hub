@@ -1457,6 +1457,29 @@ async fn a_remote_service_from_before_the_snapshots_holds_its_port(_app: Applica
     Ok(())
 }
 
+/// Both engines open `[::]` for IPv6 alone, so one port may stand there and on an IPv4 address.
+#[laravel::test(app = wiki::hub)]
+async fn a_port_on_ipv4_and_on_ipv6_is_deployed(app: Application) -> laravel::Result<()> {
+    home("families").await?;
+    let wiki = installed(&app, "Notes", "8080:80").await?;
+    let both = "  web:\n    image: APP-web:latest\n    ports: ['8080:80', '[::]:8080:80']\n";
+    wiki.save_compose("both", both).await?;
+    for _ in 0..2 {
+        wiki.image("web");
+        let good = wiki.deploy().await?;
+        assert_eq!(good.status, "succeeded", "{good:?}");
+    }
+
+    let blog = service("Blog", &publishing("[::]:8080:80")).await?;
+    let refused = proxy_ports::refusals(&blog, &blog.stack()?).await?;
+    assert!(refused[0].starts_with("Port 8080 on home belongs to Notes."), "{refused:?}");
+    publish(&wiki, "8080:80").await?;
+    assert_eq!(wiki.deploy().await?.status, "succeeded");
+    assert!(proxy_ports::refusals(&blog, &blog.stack()?).await?.is_empty());
+
+    Ok(())
+}
+
 /// The next push leaves the port to the service, so until then it isn't the proxy's either.
 #[laravel::test]
 async fn a_lan_name_no_push_has_opened_yet_takes_no_port_of_a_service(_app: Application) -> laravel::Result<()> {
