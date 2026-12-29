@@ -135,7 +135,8 @@ pub async fn update(hub: Section<Hub>, mut proxy: Proxy, Valid(form): Valid<DnsS
     if form.dns && !proxy.dns {
         let server = Server::find_or_fail(proxy.server_id).await?;
         // A stopped service has its port still, and its next deploy would find the DNS server there.
-        if let Some(finding) = Box::pin(proxy_ports::finding_for_dns(&server, &proxy)).await? {
+        let addresses = [server.wireguard_ip(), proxies::lan_side(&proxy)].into_iter().flatten();
+        if let Some(finding) = Box::pin(proxy_ports::finding_for_dns(&server, addresses)).await? {
             invalid!(dns => finding.message);
         }
         let ssh = server.ssh(&hub);

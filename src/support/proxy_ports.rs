@@ -253,13 +253,12 @@ pub async fn finding_for_new_proxy(server: &Server) -> laravel::Result<Option<Fi
     against_all(server, &[Protocol::Tcp], &WEB, &[Bind::Everywhere]).await
 }
 
-/// What is against the DNS server beside `proxy`, before it is turned on.
-pub async fn finding_for_dns(server: &Server, proxy: &Proxy) -> laravel::Result<Option<Finding>> {
-    let binds: Vec<Bind> = [server.wireguard_ip(), proxies::lan_side(proxy)]
-        .into_iter()
-        .flatten()
-        .map(Bind::Address)
-        .collect();
+/// What is against the DNS server of `server` answering on these addresses, before it does.
+pub async fn finding_for_dns(
+    server: &Server,
+    addresses: impl IntoIterator<Item = Ipv4Addr>,
+) -> laravel::Result<Option<Finding>> {
+    let binds: Vec<Bind> = addresses.into_iter().map(Bind::Address).collect();
 
     against_all(server, &[Protocol::Tcp, Protocol::Udp], &[DNS], &binds).await
 }

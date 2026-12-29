@@ -2065,6 +2065,36 @@ async fn a_proxy_and_its_dns_server_take_no_port_of_a_stopped_service(app: Appli
     set_dns(&proxy).await.assert_redirect();
     assert!(Proxy::find_or_fail(proxy.id).await?.dns);
 
+    // On from the start, it comes to a home address together with the proxy.
+    let set_lan = async |address: &str| {
+        app.put(format!("/proxies/{}", proxy.uuid))
+            .with_cookies_from(&session)
+            .from("/proxies")
+            .json(json!({ "lan_address": address }))
+            .await
+    };
+    let lan_address =
+        async || -> laravel::Result<Option<String>> { Ok(Proxy::find_or_fail(proxy.id).await?.lan_address) };
+    update!(shop {
+        compose: publishing("192.168.1.6:53:53/udp")
+    })
+    .await?;
+    did(&shop, "deploy", "succeeded").await?;
+    did(&shop, "stop", "succeeded").await?;
+    set_lan("192.168.1.6")
+        .await
+        .assert_invalid_messages(&[("lan_address", stopped_with("53/udp").as_str())]);
+    assert_eq!(lan_address().await?.as_deref(), Some("192.168.1.5"));
+    set_lan("192.168.1.7").await.assert_redirect().assert_valid(&[]);
+    assert_eq!(lan_address().await?.as_deref(), Some("192.168.1.7"));
+    Proxy::query().update().dns(false).await?;
+    set_lan("192.168.1.6").await.assert_redirect().assert_valid(&[]);
+    assert_eq!(
+        lan_address().await?.as_deref(),
+        Some("192.168.1.6"),
+        "without a DNS server"
+    );
+
     Ok(())
 }
 
