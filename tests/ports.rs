@@ -1755,6 +1755,132 @@ async fn a_lan_name_no_push_has_opened_yet_takes_no_port_of_a_service(_app: Appl
     Ok(())
 }
 
+/// With a proxy in reach the hub gives a service a name of its own, which nobody else can move.
+#[laravel::test(app = wiki::hub)]
+async fn the_hubs_own_name_follows_its_service_to_another_port(app: Application) -> laravel::Result<()> {
+    let (server, machine) = home("follows").await?;
+    proxy_on(&server, None).await?;
+    let blog = installed(&app, "Blog", "8080:80").await?;
+    // The name comes after the end of the deploy, which its runner leaves only then.
+    let deployed = async |wiki: &Wiki| -> laravel::Result<Deployment> {
+        let ended = wiki.deploy().await?;
+        until(async || Ok(Deployment::find_or_fail(ended.id).await?.runner.is_none())).await?;
+        let ended = Deployment::find_or_fail(ended.id).await?;
+        assert_eq!(ended.status, "succeeded", "{ended:?}");
+        Ok(ended)
+    };
+    deployed(&blog).await?;
+    let own = async || {
+        ServiceDomain::query()
+            .filter(ServiceDomain::managed.eq(true))
+            .first_or_fail()
+            .await
+    };
+    let hostname = own().await?.hostname;
+    assert_eq!(own().await?.port, 8080);
+
+    // A port it still has is no reason to go elsewhere.
+    let both = "  web:\n    image: APP-web:latest\n    ports: ['8079:81', '8080:80']\n";
+    blog.save_compose("both", both).await?;
+    deployed(&blog).await?;
+    assert_eq!(own().await?.port, 8080);
+
+    let stop = deploys::start(&blog.service().await?, Action::Stop, blog.hub()).await?;
+    assert_eq!(blog.ended(stop.id).await?.status, "succeeded");
+    publish(&blog, "8081:80").await?;
+    let notes = installed(&app, "Notes", "8080:3000").await?;
+    let findings = async || -> laravel::Result<Vec<String>> {
+        let notes = notes.service().await?;
+        let findings = proxy_ports::findings(&notes, &notes.stack()?, &notes.compose).await?;
+        Ok(findings.into_iter().map(|finding| finding.message).collect())
+    };
+    let opens = format!(
+        "{hostname} of Blog leads to port 8080 on home, which Notes publishes. \
+         Until Blog is deployed with another port, the name opens Notes."
+    );
+    assert_eq!(
+        findings().await?,
+        std::slice::from_ref(&opens),
+        "before the first deploy"
+    );
+    let good = deployed(&notes).await?;
+    assert!(log(&good).contains(&format!("! {opens}\n")), "{good:?}");
+
+    let moved = deployed(&blog).await?;
+    assert!(
+        log(&moved).contains(&format!("{hostname} leads to port 8081 now.")),
+        "{moved:?}"
+    );
+    let domain = own().await?;
+    assert_eq!(
+        (domain.hostname, domain.port, domain.container_port),
+        (hostname, 8081, Some(80))
+    );
+    assert!(
+        machine.routes().contains("http://10.213.7.2:8081"),
+        "{}",
+        machine.routes()
+    );
+    assert!(findings().await?.is_empty());
+
+    Ok(())
+}
+
+/// Two forms are sent within the same seconds: the second one was checked before the first was saved.
+#[laravel::test]
+async fn a_port_another_name_got_meanwhile_is_refused_when_the_name_is_saved(app: Application) -> laravel::Result<()> {
+    let (server, _) = home("meanwhile").await?;
+    let proxy = proxy_on(&server, None).await?;
+    let hub = app.config().section::<app::config::hub::Hub>().clone();
+    let (blog, notes) = (service("Blog", "").await?, service("Notes", "").await?);
+    let mine = name(&notes, &proxy, "mine.lan", 8090).await?;
+    let attach = async |hostname: &str, port: i64| {
+        let route = proxies::Attachment {
+            hostname,
+            protocol: Protocol::Http,
+            scope: Scope::Lan,
+            port,
+            container_port: None,
+            public_port: None,
+            srv_service: None,
+            proxied: false,
+            managed: false,
+            middlewares: &[],
+            guard: None,
+        };
+        let target = proxies::Target::Service(&notes);
+        Box::pin(proxies::attach(&hub, target, proxy.clone(), route)).await
+    };
+    let change = async |port: i64| {
+        let to = proxies::Change {
+            proxy: proxy.clone(),
+            outside: None,
+            port,
+            container_port: None,
+            public_port: None,
+            srv_service: None,
+            proxied: false,
+            middlewares: None,
+        };
+        proxies::change(&hub, mine.clone(), to).await
+    };
+
+    assert!(attach("before.lan", 8080).await.is_ok());
+    name(&blog, &proxy, "blog.lan", 8095).await?;
+    let refusal = "Port 8095 on home belongs to Blog: its name blog.lan leads there.";
+    let refused = attach("late.lan", 8095).await.expect_err("Blog has it");
+    assert!(format!("{refused:?}").contains(refusal), "{refused:?}");
+    let refused = change(8095).await.expect_err("Blog has it");
+    assert!(format!("{refused:?}").contains(refusal), "{refused:?}");
+    assert_eq!(ServiceDomain::find_or_fail(mine.id).await?.port, 8090);
+    app.assert_database_missing("service_domains", json!({ "hostname": "late.lan" }))
+        .await;
+    assert!(change(8091).await.is_ok());
+    assert_eq!(ServiceDomain::find_or_fail(mine.id).await?.port, 8091);
+
+    Ok(())
+}
+
 /// Both rows are older than the rule that keeps two services off one port.
 #[laravel::test]
 async fn who_has_a_port_on_one_address_leaves_its_holder_the_others(_app: Application) -> laravel::Result<()> {
@@ -1833,6 +1959,71 @@ async fn a_port_is_still_held_after_ten_refused_deploys(_app: Application) -> la
     })
     .await?;
     assert!(is_free(&notes, 8080).await?, "it is known to be stopped");
+
+    Ok(())
+}
+
+/// The proxy opens 80 and 443 and its DNS server 53, which somebody may have who only rests.
+#[laravel::test]
+async fn a_proxy_and_its_dns_server_take_no_port_of_a_stopped_service(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let (server, machine) = home("newcomer").await?;
+    let mut shop = stopped("Shop", &publishing("0.0.0.0:443:443")).await?;
+    let install = async || {
+        app.post("/proxies")
+            .with_cookies_from(&session)
+            .from("/proxies")
+            .json(json!({ "server": server.uuid }))
+            .await
+    };
+    let stopped_with = |port: &str| {
+        format!(
+            "Port {port} on home belongs to Shop. Shop is stopped and keeps the port until you change it there or delete Shop."
+        )
+    };
+
+    install()
+        .await
+        .assert_invalid_messages(&[("install", stopped_with("443").as_str())]);
+    app.assert_database_count("proxies", 0).await;
+    assert_eq!(machine.commands(), "", "nothing was changed there");
+    update!(shop {
+        compose: publishing("8443:443")
+    })
+    .await?;
+    install().await.assert_redirect();
+    let mut proxy = Proxy::query().first_or_fail().await?;
+    assert_eq!(proxy.status, "running", "{proxy:?}");
+
+    let set_dns = async |proxy: &Proxy| {
+        app.put(format!("/local-dns/{}", proxy.uuid))
+            .with_cookies_from(&session)
+            .from("/local-dns")
+            .json(json!({ "dns": true }))
+            .await
+    };
+    update!(proxy {
+        lan_address: Some("192.168.1.5")
+    })
+    .await?;
+    update!(shop {
+        compose: publishing("192.168.1.5:53:53/udp")
+    })
+    .await?;
+    did(&shop, "deploy", "succeeded").await?;
+    did(&shop, "stop", "succeeded").await?;
+    set_dns(&proxy)
+        .await
+        .assert_invalid_messages(&[("dns", stopped_with("53/udp").as_str())]);
+    assert!(!Proxy::find_or_fail(proxy.id).await?.dns);
+    // It listens on two addresses, and this is neither.
+    update!(shop {
+        compose: publishing("127.0.0.1:53:53/udp")
+    })
+    .await?;
+    did(&shop, "deploy", "succeeded").await?;
+    set_dns(&proxy).await.assert_redirect();
+    assert!(Proxy::find_or_fail(proxy.id).await?.dns);
 
     Ok(())
 }

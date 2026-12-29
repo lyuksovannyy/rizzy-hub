@@ -182,36 +182,102 @@ impl Free {
     }
 }
 
-/// Ports a service or a database of a machine holds on its WireGuard address.
-pub struct Published {
+/// Neighbouring ports of a machine that somebody holds on one of its addresses.
+pub struct Taken {
+    /// The service or the database.
     pub by: String,
+    /// By the oldest name on a port nobody publishes, and not by the service itself.
+    name: Option<Name>,
     claim: Claim,
 }
 
-impl Published {
+impl Taken {
     pub fn holds(&self, protocol: Protocol, port: u16) -> bool {
         self.claim.protocol == wire(protocol) && self.claim.ports().contains(&port)
     }
+
+    /// Whether only a name of this service holds it, which is never in the way of its other names.
+    pub fn is_by_name_of(&self, service_id: Option<u64>) -> bool {
+        self.name
+            .as_ref()
+            .is_some_and(|name| Some(name.service_id) == service_id)
+    }
+
+    /// "Blog publishes TCP port 8080", for a port it holds.
+    pub fn told(&self, protocol: Protocol, port: u16) -> String {
+        let port = format!("{} port {port}", protocol.slug().to_uppercase());
+
+        match &self.name {
+            Some(name) => format!("{} of {} leads to {port}", name.hostname, self.by),
+            None => format!("{} publishes {port}", self.by),
+        }
+    }
 }
 
-/// What the machine's services and databases hold on its WireGuard address, whether they run right now
-/// or not. A port that a stopped service has let go is not among them.
-pub async fn published_on_wireguard(server: &Server) -> laravel::Result<Vec<Published>> {
-    let Some(address) = server.wireguard_ip() else {
-        return Ok(Vec::new());
-    };
+/// What the machine's services, databases and names hold on one of its addresses, whether they run right
+/// now or not. A port that a stopped service has let go is not among them.
+pub async fn taken_at(server: &Server, address: Ipv4Addr) -> laravel::Result<Vec<Taken>> {
     let there = At::One(address.into());
+    let wireguard = server.wireguard_ip();
     let services = services_on(server.placement()).await?;
-    let (tenants, _) = tenants(&services, Some(address)).await?;
+    let (tenants, _) = tenants(&services, wireguard).await?;
     let of_services = tenants
         .into_iter()
         .flat_map(|tenant| tenant.claims.into_iter().map(move |claim| (tenant.name.clone(), claim)));
+    let place = wireguard.map_or(At::Everywhere, |address| At::One(address.into()));
+    let published: Vec<(String, Claim)> = of_services
+        .chain(standalone_databases(server.placement(), place).await?)
+        .collect();
+    let names = match wireguard {
+        Some(address) => names_of(&services, address).await?,
+        None => Vec::new(),
+    };
+    let claims: Vec<Claim> = published.iter().map(|(_, claim)| *claim).collect();
+    let by_name = first_names(&names, &claims).into_iter().map(|name| Taken {
+        by: name.service.clone(),
+        name: Some(name.clone()),
+        claim: name.claim,
+    });
+    let by_name: Vec<Taken> = by_name.collect();
 
-    Ok(of_services
-        .chain(standalone_databases(server.placement(), there).await?)
-        .filter(|(_, claim)| claim.at.meets(there))
-        .map(|(by, claim)| Published { by, claim })
+    Ok(published
+        .into_iter()
+        .map(|(by, claim)| Taken { by, name: None, claim })
+        .chain(by_name)
+        .filter(|taken| taken.claim.at.meets(there))
         .collect())
+}
+
+/// What is against a proxy that is about to come to `server`: it opens the web ports on every address.
+pub async fn finding_for_new_proxy(server: &Server) -> laravel::Result<Option<Finding>> {
+    against_all(server, &[Protocol::Tcp], &WEB, &[Bind::Everywhere]).await
+}
+
+/// What is against the DNS server beside `proxy`, before it is turned on.
+pub async fn finding_for_dns(server: &Server, proxy: &Proxy) -> laravel::Result<Option<Finding>> {
+    let binds: Vec<Bind> = [server.wireguard_ip(), proxies::lan_side(proxy)]
+        .into_iter()
+        .flatten()
+        .map(Bind::Address)
+        .collect();
+
+    against_all(server, &[Protocol::Tcp, Protocol::Udp], &[DNS], &binds).await
+}
+
+/// The first error against the proxy opening all of these.
+async fn against_all(
+    server: &Server,
+    protocols: &[Protocol],
+    ports: &[u16],
+    binds: &[Bind],
+) -> laravel::Result<Option<Finding>> {
+    let machine = Machine::seen_by_listener(server, Listener::Proxy(None)).await?;
+
+    Ok(protocols
+        .iter()
+        .flat_map(|protocol| ports.iter().map(move |port| (*protocol, *port)))
+        .filter_map(|(protocol, port)| machine.judge_listener(protocol, port, binds))
+        .find(Finding::is_error))
 }
 
 /// HTTPS is TCP to whoever has the port.
@@ -410,6 +476,8 @@ struct Name {
     service: String,
     hostname: String,
     managed: bool,
+    /// It is only about to come, with its service.
+    arrives: bool,
     claim: Claim,
 }
 
@@ -439,9 +507,17 @@ impl Site {
         let databases = standalone_databases(placement, place).await?;
         // One that only wants to come here has its names here then, but what it published here before it
         // left is somebody else's by now.
-        if let Some(asker) = asker.filter(|asker| services.iter().all(|service| service.id != asker.id)) {
-            services.push(asker.clone());
+        let arriving = asker.filter(|asker| services.iter().all(|service| service.id != asker.id));
+        services.extend(arriving.cloned());
+        let mut names = match address {
+            Some(address) => names_of(&services, address).await?,
+            None => Vec::new(),
+        };
+        // However old they are: a port has its holder here already.
+        for name in &mut names {
+            name.arrives = arriving.is_some_and(|service| service.id == name.service_id);
         }
+        names.sort_by_key(|name| name.arrives);
 
         let mut proxy = None;
         let (mut itself, mut garages) = (Vec::new(), Vec::new());
@@ -453,7 +529,8 @@ impl Site {
                     .chain(databases.iter().map(|(_, claim)| claim))
                     .copied()
                     .collect();
-                itself = held_by_proxy(proxy, server, &published).await?;
+                let first_names = first_names(&names, &published);
+                itself = held_by_proxy(proxy, server, &published, &first_names).await?;
             }
             if server.wg_gateway {
                 let claim = Claim::one(Protocol::Udp, At::Everywhere, wireguard::LISTEN_PORT);
@@ -481,23 +558,11 @@ impl Site {
             garages,
             tenants,
             databases,
-            names: match address {
-                Some(address) => names_of(&services, address).await?,
-                None => Vec::new(),
-            },
+            names,
             wishes,
             proxy,
             server,
         })
-    }
-
-    /// Whether a service or a database has any of these ports.
-    fn is_published(&self, claim: &Claim) -> bool {
-        self.tenants
-            .iter()
-            .flat_map(|tenant| &tenant.claims)
-            .chain(self.databases.iter().map(|(_, claim)| claim))
-            .any(|held| held.meets(claim))
     }
 
     /// What of each service's ports is its own, once whoever comes before it has taken theirs.
@@ -537,22 +602,38 @@ impl Site {
         )
     }
 
-    /// The oldest name on each port that nobody publishes: it has the port.
-    fn first_names(&self) -> Vec<&Name> {
-        let mut first: Vec<&Name> = Vec::new();
-        for name in &self.names {
-            let is_wish = !name.managed && !self.is_published(&name.claim);
-            if is_wish && !first.iter().any(|older| older.claim == name.claim) {
-                first.push(name);
-            }
-        }
+    /// What services and databases have there.
+    fn published(&self) -> Vec<Claim> {
+        let of_services = self.tenants.iter().flat_map(|tenant| &tenant.claims);
 
-        first
+        of_services
+            .chain(self.databases.iter().map(|(_, claim)| claim))
+            .copied()
+            .collect()
     }
 }
 
-/// `published` is what services and databases have there: the next push leaves it to them.
-async fn held_by_proxy(proxy: &Proxy, server: &Server, published: &[Claim]) -> laravel::Result<Vec<Held>> {
+/// The oldest name on each port that nobody publishes: it has the port.
+fn first_names<'a>(names: &'a [Name], published: &[Claim]) -> Vec<&'a Name> {
+    let mut first: Vec<&Name> = Vec::new();
+    for name in names {
+        let is_wish = !name.managed && !published.iter().any(|held| held.meets(&name.claim));
+        if is_wish && !first.iter().any(|older| older.claim == name.claim) {
+            first.push(name);
+        }
+    }
+
+    first
+}
+
+/// `published` is what services and databases have there and `names` the names that have a port: the next
+/// push leaves it to them.
+async fn held_by_proxy(
+    proxy: &Proxy,
+    server: &Server,
+    published: &[Claim],
+    names: &[&Name],
+) -> laravel::Result<Vec<Held>> {
     let mut held: Vec<Held> = WEB
         .map(|port| Held::sure(Holder::Proxy, Claim::one(Protocol::Tcp, At::Everywhere, port)))
         .into();
@@ -567,7 +648,11 @@ async fn held_by_proxy(proxy: &Proxy, server: &Server, published: &[Claim]) -> l
     }
     for raw in proxies::raw_ports(proxy, server).await? {
         let claim = Claim::one(raw.protocol, raw.bind.into(), raw.port);
-        if raw.gives_way && published.iter().any(|held| held.meets(&claim)) {
+        let is_taken = published.iter().any(|held| held.meets(&claim))
+            || names
+                .iter()
+                .any(|name| Some(name.service_id) != raw.service_id && name.claim.meets(&claim));
+        if raw.gives_way && is_taken {
             continue;
         }
         held.push(Held::sure(Holder::ProxyFor(raw.hostname), claim));
@@ -771,6 +856,7 @@ async fn names_of(services: &[Service], address: Ipv4Addr) -> laravel::Result<Ve
                 service: called.get(&service_id).cloned().unwrap_or_default(),
                 hostname: domain.hostname,
                 managed: domain.managed,
+                arrives: false,
                 claim: Claim::one(protocol, At::One(address.into()), port),
             })
         })
@@ -893,7 +979,7 @@ impl Machine {
             .databases
             .iter()
             .map(|(name, claim)| Held::sure(Holder::Database(name.clone()), *claim));
-        let first_names = site.first_names();
+        let first_names = first_names(&site.names, &site.published());
         let names = first_names
             .iter()
             .filter(|name| Some(name.service_id) != id)
@@ -1870,6 +1956,7 @@ mod tests {
             service: "Notes".into(),
             hostname: hostname.into(),
             managed: false,
+            arrives: false,
             claim: tcp(ON_WIREGUARD, 500),
         };
         let led = Machine {
@@ -2052,6 +2139,7 @@ mod tests {
             service: if service_id == 2 { "Notes" } else { "Wiki" }.into(),
             hostname: hostname.into(),
             managed,
+            arrives: false,
             claim: tcp(ON_WIREGUARD, 8095),
         };
         let machine = Machine {

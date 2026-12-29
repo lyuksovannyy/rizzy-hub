@@ -127,6 +127,15 @@ pub fn container_behind(published: &[Published], port: i64, protocol: Protocol) 
     entry_for(published, u16::try_from(port).ok()?, protocol).map(|(_, container)| container)
 }
 
+/// Whether the proxy finds the service at `port` of its machine.
+pub fn is_reached(published: &[Published], port: i64, protocol: Protocol) -> bool {
+    let entry = u16::try_from(port)
+        .ok()
+        .and_then(|port| entry_for(published, port, protocol));
+
+    entry.is_some_and(|(entry, _)| entry.is_reached())
+}
+
 fn entry_for(published: &[Published], port: u16, protocol: Protocol) -> Option<(&Published, u16)> {
     published
         .iter()

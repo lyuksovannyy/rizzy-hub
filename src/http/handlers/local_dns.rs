@@ -11,6 +11,7 @@ use crate::config::hub::Hub;
 use crate::models::{Proxy, Server};
 use crate::support::looks::{self, AppIcons};
 use crate::support::proxies::{self, LocalName, PassedOn};
+use crate::support::proxy_ports;
 
 /// The DNS servers that answer the hub's .internal and LAN names, one per proxy that runs one,
 /// and the names themselves: where a WireGuard machine is sent, and where a device on the home
@@ -133,6 +134,10 @@ pub async fn update(hub: Section<Hub>, mut proxy: Proxy, Valid(form): Valid<DnsS
 
     if form.dns && !proxy.dns {
         let server = Server::find_or_fail(proxy.server_id).await?;
+        // A stopped service has its port still, and its next deploy would find the DNS server there.
+        if let Some(finding) = Box::pin(proxy_ports::finding_for_dns(&server, &proxy)).await? {
+            invalid!(dns => finding.message);
+        }
         let ssh = server.ssh(&hub);
         if !wireguard::helper_answers_dns(&ssh).await {
             match wireguard::install(&ssh).await {

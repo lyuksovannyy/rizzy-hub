@@ -20,18 +20,18 @@ use tokio::sync::Notify;
 
 use crate::config::hub::Hub;
 use crate::models::{
-    DnsProvider, HeldPorts, ManagedDnsRecord, Outpost, Project, Proxy, Server, Service, ServiceDomain, ToldGuard,
-    ToldGuards,
+    Deployment, DnsProvider, HeldPorts, ManagedDnsRecord, Outpost, Project, Proxy, Server, Service, ServiceDomain,
+    ToldGuard, ToldGuards, parse_env,
 };
 use crate::support::authentik_setup::ReadyAuthentik;
 use crate::support::dns::{self, ProviderKind, RecordInput, Srv, Zone};
 use crate::support::guards::NoAnswer;
 use crate::support::middlewares::{ForRoute, Pick};
 use crate::support::operations::{self, BEAT};
-use crate::support::proxy_ports::{Finding, Listener, Severity};
+use crate::support::proxy_ports::{Finding, Listener, Severity, Taken};
 use crate::support::routing::{self, Claim};
 use crate::support::{
-    authentik, catalog, certificates, guards, machines, middlewares, port_pairs, proxy_logs, proxy_ports,
+    authentik, catalog, certificates, databases, guards, machines, middlewares, port_pairs, proxy_logs, proxy_ports,
 };
 
 /// Pushes every route of the proxy to its server and records how that went. Pushes of one proxy
@@ -319,7 +319,8 @@ async fn push(hub: &Hub, id: u64, pusher: &str, no_answer: NoAnswer) -> laravel:
 }
 
 /// Leaves the WireGuard side of a LAN port to a service of the machine that holds it, also while that
-/// is stopped: Traefik holding the port would keep it from starting again. One line for each.
+/// is stopped: Traefik holding the port would keep it from starting again. The same for a port that a
+/// name of another service leads to, which would open this route. One line for each.
 async fn leave_ports_of_services(config: &mut proxy::Proxy, server: &Server) -> laravel::Result<String> {
     let Some(address) = config.wg_address.map(Bind::Address) else {
         return Ok(String::new());
@@ -335,20 +336,32 @@ async fn leave_ports_of_services(config: &mut proxy::Proxy, server: &Server) -> 
         return Ok(String::new());
     }
 
-    let published = proxy_ports::published_on_wireguard(server).await?;
+    let owners: BTreeMap<u64, Option<u64>> = ServiceDomain::query()
+        .filter(ServiceDomain::id.is_in(shared.iter().map(|route| route.id).collect::<Vec<_>>()))
+        .get()
+        .await?
+        .into_iter()
+        .map(|domain| (domain.id, domain.service_id))
+        .collect();
+    let taken = match config.wg_address {
+        Some(address) => proxy_ports::taken_at(server, address).await?,
+        None => Vec::new(),
+    };
     let mut notes = String::new();
     for route in shared {
-        if let Some(theirs) = published.iter().find(|p| p.holds(route.protocol, route.public_port)) {
+        let owner = owners.get(&route.id).copied().flatten();
+        let theirs = taken
+            .iter()
+            .find(|taken| taken.holds(route.protocol, route.public_port) && !taken.is_by_name_of(owner));
+        if let Some(theirs) = theirs {
             let left = match config.keep_off_wireguard(route.id) {
                 true => "answers on the LAN only",
                 false => "isn't served",
             };
             notes.push_str(&format!(
-                "! {} {left}: {} publishes {} port {} on the WireGuard address\n",
+                "! {} {left}: {} on the WireGuard address\n",
                 route.hostname,
-                theirs.by,
-                route.protocol.slug().to_uppercase(),
-                route.public_port
+                theirs.told(route.protocol, route.public_port)
             ));
         }
     }
@@ -399,6 +412,10 @@ async fn why_closed(proxies: &[u64]) -> laravel::Result<Option<String>> {
 pub async fn install(hub: &Hub, server: &Server, acme_email: Option<&str>) -> laravel::Result<Result<String, String>> {
     if let Some(refusal) = server.podman_only("The proxy") {
         return Ok(Err(refusal));
+    }
+    // A stopped service has its port still, and its next deploy would find the proxy there.
+    if let Some(finding) = Box::pin(proxy_ports::finding_for_new_proxy(server)).await? {
+        return Ok(Err(finding.message));
     }
     let ssh = server.ssh(hub);
     if !wireguard::helper_opens_ports(&ssh).await {
@@ -702,6 +719,8 @@ pub struct RawPort {
     pub port: u16,
     pub bind: Bind,
     pub hostname: String,
+    /// The service its name is for.
+    pub service_id: Option<u64>,
     /// A LAN port on the WireGuard address that the last push didn't open there: a service or a database
     /// that has it keeps it (`leave_ports_of_services`).
     pub gives_way: bool,
@@ -745,6 +764,7 @@ pub async fn raw_ports(proxy: &Proxy, server: &Server) -> laravel::Result<Vec<Ra
                 port: route.public_port,
                 bind,
                 hostname: domain.hostname.clone(),
+                service_id: domain.service_id,
                 gives_way: is_shared && held.opened.as_ref().is_some_and(|ports| !ports.contains(&opened)),
             });
         }
@@ -763,6 +783,8 @@ pub async fn raw_ports(proxy: &Proxy, server: &Server) -> laravel::Result<Vec<Ra
                     port: relay.public_port,
                     bind: Bind::Address(address),
                     hostname: relay.hostname,
+                    service_id: None,
+                    // `PassedOn::by` has left out those a service holds.
                     gives_way: false,
                 }),
         );
@@ -858,9 +880,11 @@ pub struct PassedOn {
 impl PassedOn {
     pub async fn by(proxy: &Proxy, names: &[LocalName]) -> laravel::Result<Self> {
         let mut passed_on = Self::default();
-        if !proxy.dns || lan_side(proxy).is_none() {
+        let Some(here) = lan_side(proxy).filter(|_| proxy.dns) else {
             return Ok(passed_on);
-        }
+        };
+        let server = Server::find_or_fail(proxy.server_id).await?;
+        let mut held_here: Option<Vec<Taken>> = None;
         // What it serves itself comes first...
         let place = |domain: &ServiceDomain| {
             let protocol = Protocol::parse(&domain.protocol).unwrap_or(Protocol::Http);
@@ -905,6 +929,18 @@ impl PassedOn {
                 let reason = format!("the proxy on {} hasn't opened port {public_port} yet", name.server.name);
                 passed_on.left_out.push((name.domain.id, reason));
                 continue;
+            }
+            // Traefik would open it for as long as its service is stopped, and keep that from starting.
+            if place.0 != Protocol::Http {
+                let held = match &mut held_here {
+                    Some(held) => held,
+                    unknown => unknown.insert(proxy_ports::taken_at(&server, here).await?),
+                };
+                if let Some(theirs) = held.iter().find(|held| held.holds(place.0, public_port)) {
+                    let reason = format!("{} there has port {public_port}", theirs.by);
+                    passed_on.left_out.push((name.domain.id, reason));
+                    continue;
+                }
             }
             passed_on.relays.push(Relay {
                 id: name.domain.id,
@@ -1308,8 +1344,8 @@ async fn has_route_on(proxy: &Proxy, protocol: Protocol, public_port: i64) -> la
 /// Why a service can't have a domain where it is.
 pub const OFF_THE_NETWORK: &str = "Domains need the service on a machine in the WireGuard network. For this machine, use Add this machine on the Servers page and connect it.";
 
-/// Held from the last look at who has a name until it is written down, so two forms sent at once
-/// can't both get it. Only the web server gives out names somebody typed.
+/// Held from the last look at who has a name or the port it leads to until it is written down, so two
+/// forms sent at once can't both get it. Only the web server gives out names somebody typed.
 static NAMING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Records the domain, creates its DNS records where a connected zone holds it and pushes the
@@ -1391,6 +1427,12 @@ pub async fn attach(
         invalid!(hostname => format!("{holder} already uses {hostname}."));
     }
     check_unserved(&proxy, &hostname, protocol, public_port).await?;
+    // The hub's own name follows what its service has already.
+    if let Target::Service(service) = target
+        && !route.managed
+    {
+        check_service_port(service, route.port, protocol, None).await?;
+    }
     // In one step with what decides who gets in: another push of this proxy may read the name before
     // this one does.
     let domain = db::transaction(async |_| {
@@ -1478,6 +1520,22 @@ pub async fn attach(
     }
 
     Ok((report.join("\n"), failed))
+}
+
+/// Refuses a service port that somebody else got since the form was checked. For whoever holds `NAMING`.
+async fn check_service_port(
+    service: &Service,
+    port: i64,
+    protocol: Protocol,
+    edited: Option<&ServiceDomain>,
+) -> laravel::Result<()> {
+    let port = u16::try_from(port).unwrap_or_default();
+    let found = Box::pin(proxy_ports::finding_for_name(service, port, protocol, edited)).await?;
+    if let Some(finding) = found.filter(Finding::is_error) {
+        invalid!(port => finding.message);
+    }
+
+    Ok(())
 }
 
 fn open_firewall(protocol: Protocol, public_port: i64, proxy_server: &Server) -> String {
@@ -1676,7 +1734,13 @@ async fn change_now(
         told.proxied = before.proxied;
         told.srv_service.clone_from(&before.srv_service);
     }
+    let naming = NAMING.lock().await;
+    if let Some(id) = domain.service_id.filter(|_| domain.port != before.port) {
+        let service = Service::find_or_fail(id).await?;
+        check_service_port(&service, domain.port, protocol, Some(&before)).await?;
+    }
     write_with(&told, rules.as_deref()).await?;
+    drop(naming);
 
     let (mut report, mut failed, mut keeps_port) = (Vec::new(), false, false);
     if moves {
@@ -2168,6 +2232,52 @@ pub async fn ensure_internal(hub: &Hub, service: &Service) -> laravel::Result<Op
     let (report, _) = attach(hub, Target::Service(service), proxy, route).await?;
 
     Ok(Some(report))
+}
+
+/// Leads the service's own WireGuard name to the port it publishes now, once a deploy took the one it led
+/// to out of the file: whoever gets that port next would answer under the name. Goes by what was deployed,
+/// not by what is saved. A name that somebody added is theirs to change.
+pub async fn follow_ports(hub: &Hub, service: &Service, deployed: &Deployment) -> laravel::Result<Option<String>> {
+    let Some(compose) = &deployed.compose else {
+        return Ok(None);
+    };
+    let managed = ServiceDomain::query()
+        .filter(ServiceDomain::service_id.eq(service.id))
+        .filter(ServiceDomain::managed.eq(true))
+        .filter(ServiceDomain::protocol.eq("http"));
+    let Some(domain) = managed.first().await? else {
+        return Ok(None);
+    };
+    let env = deployed.env.as_deref().map(String::as_str).unwrap_or_default();
+    let links = databases::links(service).await?;
+    let Ok(stack) = links.stack_from(service, compose, parse_env(env)) else {
+        return Ok(None);
+    };
+    let published = port_pairs::published_in(&stack, upstream(service).await?);
+    if port_pairs::is_reached(&published, domain.port, Protocol::Http) {
+        return Ok(None);
+    }
+    let Some((port, container_port)) = port_pairs::first_web_port(&published) else {
+        return Ok(None);
+    };
+
+    let hostname = domain.hostname.clone();
+    let to = Change {
+        proxy: Proxy::find_or_fail(domain.proxy_id).await?,
+        outside: None,
+        port: i64::from(port),
+        container_port: Some(container_port),
+        public_port: None,
+        srv_service: None,
+        proxied: false,
+        middlewares: None,
+    };
+    let changed = change(hub, domain, to).await?;
+
+    Ok(changed.map(|changed| match changed.failed {
+        true => format!("! {hostname} should lead to port {port}: {}", changed.report),
+        false => format!("{hostname} leads to port {port} now."),
+    }))
 }
 
 /// Where the proxy reaches a service: its machine's WireGuard address. Services on the hub's

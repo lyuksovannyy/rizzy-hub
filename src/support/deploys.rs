@@ -1321,6 +1321,11 @@ pub(crate) async fn follow_up(hub: &Hub, service: &Service, deployment: &mut Dep
         Ok(None) => {}
         Err(error) => append_log(deployment, &format!("! WireGuard name: {error}")).await?,
     }
+    match proxies::follow_ports(hub, service, deployment).await {
+        Ok(Some(report)) => append_log(deployment, &report).await?,
+        Ok(None) => {}
+        Err(error) => append_log(deployment, &format!("! WireGuard name: {error}")).await?,
+    }
     match agents::deployed(hub, service).await {
         Ok(Some(report)) => append_log(deployment, &report).await?,
         Ok(None) => {}

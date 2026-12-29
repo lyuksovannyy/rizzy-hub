@@ -773,6 +773,108 @@ async fn a_port_a_stopped_service_let_go_is_served_on_wireguard(app: Application
     Ok(())
 }
 
+/// Traefik on that port would answer under the name, and keep the service from ever having it.
+#[laravel::test]
+async fn a_port_a_name_leads_to_stays_free_on_wireguard(app: Application) -> laravel::Result<()> {
+    let (mut home, at_home) = proxy_on("home", "wished", "10.213.7.2", Some("192.168.1.5")).await?;
+    let mut game = route(&home, "game.lan", "tcp", 8080).await?;
+    let project = create!(Project { name: "Lab" }).await?;
+    let service = async |name: &str| {
+        create!(Service {
+            project: &project,
+            server_id: Some(home.server_id),
+            name,
+            app_name: name.to_lowercase(),
+            compose: "services:\n  web:\n    image: x\n    ports: ['8080:80']\n",
+        })
+        .await
+    };
+    let (blog, notes) = (service("Blog").await?, service("Notes").await?);
+    create!(ServiceDomain {
+        service_id: Some(blog.id),
+        proxy: &home,
+        hostname: "blog.lan",
+        protocol: "http",
+        scope: "lan",
+        port: 8080,
+        public_port: 443,
+    })
+    .await?;
+    let refusals = async |service: &Service| proxy_ports::refusals(service, &service.stack()?).await;
+
+    let said = proxies::sync(&hub(&app), &mut home).await?.unwrap();
+    assert!(
+        said.contains(
+            "! game.lan answers on the LAN only: blog.lan of Blog leads to TCP port 8080 on the WireGuard address"
+        ),
+        "{said}"
+    );
+    assert!(at_home.routes().contains("address: 192.168.1.5:8080/tcp"));
+    assert!(!at_home.routes().contains("address: 10.213.7.2:8080/tcp"));
+    assert!(refusals(&blog).await?.is_empty());
+    assert!(
+        refusals(&notes).await?[0].starts_with("Port 8080 on home belongs to Blog: its name blog.lan leads there.")
+    );
+
+    // A name is never in the way of the other names of its service.
+    update!(game {
+        service_id: Some(blog.id),
+        target_host: None::<String>,
+        port: 9000,
+    })
+    .await?;
+    proxies::sync(&hub(&app), &mut home).await?.unwrap();
+    assert!(at_home.routes().contains("address: 10.213.7.2:8080/tcp"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_name_of_another_home_takes_no_port_of_a_stopped_service(app: Application) -> laravel::Result<()> {
+    let (mut home, at_home) = proxy_on("home", "far", "10.213.7.2", Some("192.168.1.5")).await?;
+    let (mut cabin, _in_the_cabin) = proxy_on("cabin", "far", "10.213.7.4", Some("192.168.50.5")).await?;
+    update!(home { dns: true }).await?;
+    let project = create!(Project { name: "Lab" }).await?;
+    let publishing = "services:\n  game:\n    image: x\n    ports: ['192.168.1.5:25565:25565']\n";
+    let mut game = create!(Service {
+        project: &project,
+        server_id: Some(home.server_id),
+        name: "Game",
+        app_name: "game",
+        compose: publishing,
+    })
+    .await?;
+    was_deployed(&game, publishing).await?;
+    create!(Deployment {
+        service: &game,
+        server_id: game.server_id,
+        action: "stop",
+        status: "succeeded",
+    })
+    .await?;
+    let far = route(&cabin, "far.lan", "tcp", 25565).await?;
+    let relay = format!("relay-{}:", far.id);
+
+    proxies::sync(&hub(&app), &mut cabin).await?.unwrap();
+    let said = proxies::sync(&hub(&app), &mut home).await?.unwrap();
+    assert!(
+        said.contains("! far.lan isn't passed on to home's network: Game there has port 25565"),
+        "{said}"
+    );
+    assert!(!at_home.routes().contains(&relay));
+    assert!(proxy_ports::refusals(&game, &game.stack()?).await?.is_empty());
+
+    // Once it has let go of the port the name gets it.
+    update!(game {
+        compose: publishing.replace(":25565:", ":25566:")
+    })
+    .await?;
+    proxies::sync(&hub(&app), &mut home).await?.unwrap();
+    assert!(at_home.routes().contains(&relay), "{}", at_home.routes());
+
+    Ok(())
+}
+
 #[laravel::test]
 async fn a_relay_another_program_took_the_port_of_is_not_promised(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
