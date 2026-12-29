@@ -2,6 +2,7 @@
 //! alone means the pair `8080:8080`.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use serde_norway::Value;
 
@@ -24,7 +25,8 @@ pub enum Written {
     /// The port on the machine does, by itself or with other parts.
     PortFromVariable,
     OtherFromVariable,
-    /// It comes through an alias or a merge, or it isn't a port at all.
+    /// Its whole list comes through an alias or a merge, it carries an anchor that would go with
+    /// it, or it isn't a port at all. An entry that is an alias itself can be written anew.
     Unknown,
 }
 
@@ -34,6 +36,7 @@ pub fn places(text: &str) -> BTreeMap<String, Vec<PortPlace>> {
     let Ok(mut root) = serde_norway::from_str::<Value>(text) else {
         return BTreeMap::new();
     };
+    let unmerged = root.clone();
     // One that can't be merged leaves the ports a service has by itself.
     let _ = root.apply_merge();
     let file = Lines::of(text);
@@ -45,36 +48,107 @@ pub fn places(text: &str) -> BTreeMap<String, Vec<PortPlace>> {
         .and_then(Value::as_mapping)
         .into_iter()
         .flatten()
-        .filter_map(|(name, body)| Some((scalar(name)?, body.get("ports")?.as_sequence()?)))
-        .map(|(name, ports)| {
+        .filter_map(|(key, body)| Some((key, scalar(key)?, body.get("ports")?.as_sequence()?)))
+        .map(|(key, name, ports)| {
             let service = file.place(file.child(&services, &name).map_or(services.at, |(at, _)| at));
-            let own = file
-                .child(&service, "ports")
-                .filter(|(_, key)| !key.value.starts_with('*'));
-            let lines: Vec<usize> = match &own {
-                Some((at, _)) => {
-                    let items = file.items(&file.place(*at));
-                    match items.len() == ports.len() {
-                        true => items.iter().map(|item| item.at).collect(),
-                        false => vec![*at; ports.len()],
-                    }
-                }
-                None => vec![service.at; ports.len()],
-            };
-            let is_shared = own.is_none() && (service.at..service.end).any(|at| file.line(at).contains('*'));
+            let list = file.child(&service, "ports");
+            let start = list.as_ref().map_or(service.at, |(at, _)| *at);
+            let own = list.filter(|(_, key)| !key.value.starts_with('*'));
+            let items = own
+                .as_ref()
+                .map_or_else(Vec::new, |(at, _)| file.items(&file.place(*at)));
+
+            let is_merged = unmerged
+                .get("services")
+                .and_then(|services| services.get(key)?.get("ports"))
+                .is_none();
+            let written_there = lines_of(&file, start..file.place(start).end);
+            let marks = marks(&written_there);
+            let is_shared = is_merged
+                || marks.iter().any(|(mark, before)| {
+                    *mark == '*'
+                        && ["ports", &name, "services"]
+                            .iter()
+                            .any(|key| ends_with_key(before, key))
+                });
+            // In a `[…]` it can't be told which entry it is, so it counts for all of them.
+            let is_anchored = marks
+                .iter()
+                .any(|(mark, before)| *mark == '&' && before.ends_with(['[', ',']));
+
             let places = ports
                 .iter()
-                .zip(lines)
-                .map(|(port, at)| PortPlace {
-                    line: at + 1,
-                    block_line: at - service.at + 1,
-                    written: if is_shared { Written::Unknown } else { written(port) },
+                .enumerate()
+                .map(|(index, port)| {
+                    let item = items.get(index).filter(|_| items.len() == ports.len());
+                    let at = match (item, &own) {
+                        (Some(item), _) => item.at,
+                        (None, Some((at, _))) => *at,
+                        (None, None) => service.at,
+                    };
+                    let is_named = item.map_or(is_anchored, |item| {
+                        let entry = lines_of(&file, item.at..item.end);
+                        self::marks(&entry[item.token.start..])
+                            .iter()
+                            .any(|(mark, _)| *mark == '&')
+                    });
+
+                    PortPlace {
+                        line: at + 1,
+                        block_line: at - service.at + 1,
+                        written: if is_shared || is_named {
+                            Written::Unknown
+                        } else {
+                            written(port)
+                        },
+                    }
                 })
                 .collect();
 
             (name, places)
         })
         .collect()
+}
+
+fn lines_of(file: &Lines, range: Range<usize>) -> String {
+    range.map(|at| file.line(at).to_owned() + "\n").collect()
+}
+
+/// Every `*` and `&` that begins a value in `text`, so none in quotes, in a comment or inside a
+/// word, each with what stands before it.
+fn marks(text: &str) -> Vec<(char, &str)> {
+    let mut found = Vec::new();
+    // After the last character that is neither a space nor in a comment.
+    let (mut at, mut said) = (0, 0);
+    while let Some(c) = text[at..].chars().next() {
+        let before = &text[..said];
+        let after_space = said < at || at == 0;
+        let begins = before.is_empty() || before.ends_with(['[', '{', ',']) || before.ends_with(':') && after_space;
+        let length = match c {
+            '#' if after_space => {
+                at += text[at..].find('\n').unwrap_or(text.len() - at);
+                continue;
+            }
+            '"' | '\'' if begins => quoted_end(&text[at..]).unwrap_or(1),
+            _ => c.len_utf8(),
+        };
+        if matches!(c, '*' | '&') && begins {
+            found.push((c, before));
+        }
+        at += length;
+        if !c.is_whitespace() {
+            said = at;
+        }
+    }
+
+    found
+}
+
+/// Whether `before` ends with `key:`, with or without quotes.
+fn ends_with_key(before: &str, key: &str) -> bool {
+    before
+        .strip_suffix(':')
+        .is_some_and(|before| before.trim_end().trim_end_matches(['"', '\'']).ends_with(key))
 }
 
 fn written(port: &Value) -> Written {
@@ -341,9 +415,52 @@ services:
         assert_eq!(places["web"], [on(8, 1, Written::Unknown); 2]);
         assert_eq!(places["api"], [on(11, 1, Written::Unknown)]);
         assert_eq!(places["copy"], [on(14, 1, Written::Unknown)]);
-        // These stand there themselves, whatever they are called.
-        assert_eq!(places["own"], [on(18, 4, Written::Plain), on(19, 5, Written::Plain)]);
+        // These stand there themselves. The one that others copy can't be written anew alone.
+        assert_eq!(places["own"], [on(18, 4, Written::Plain), on(19, 5, Written::Unknown)]);
         assert_eq!(places["last"], [on(23, 4, Written::Plain)]);
+    }
+
+    #[test]
+    fn only_an_alias_or_an_anchor_of_the_ports_hides_how_they_are_written() {
+        let base = "x-ports: &p [80]\nx-port: &one 80\nx-base: &base {image: x, ports: [80]}\nservices:\n";
+        for (service, expected) in [
+            ("web: {image: x, command: \"*\", ports: [80]}", Written::Plain),
+            ("web: {image: x, command: 0 * * * *, ports: [80]}", Written::Plain),
+            (
+                "web: {image: x, command: it's a:*, ports: [80]} # ports: *p",
+                Written::Plain,
+            ),
+            (
+                "web: {labels: {rule: 'Host(`*.lan`), *'}, ports: ['${PORT}:80']}",
+                Written::PortFromVariable,
+            ),
+            ("web: {<<: *base, ports: [80]}", Written::Plain),
+            ("web: &web {image: &image x, ports: [*one]}", Written::Plain),
+            ("web: {image: x, ports: *p}", Written::Unknown),
+            ("web: {image: x, \"ports\": *p}", Written::Unknown),
+            ("web: {<<: *base}", Written::Unknown),
+            ("web: *base", Written::Unknown),
+            ("web:\n    image: x\n    ports:\n      *p", Written::Unknown),
+            ("web: {image: x, ports: [&own 80]}", Written::Unknown),
+            ("web:\n    image: x\n    ports: &own [80]", Written::Plain),
+            (
+                "web:\n    image: x\n    ports: [ # the page\n      &own 80]",
+                Written::Unknown,
+            ),
+            (
+                "web:\n    ports:\n      - target: 80\n        published: &own 8080",
+                Written::Unknown,
+            ),
+            ("web:\n    ports:\n      - 8080:80 # & *p", Written::Plain),
+        ] {
+            let places = places(&format!("{base}  {service}\n"));
+            assert_eq!(places["web"].len(), 1, "{service}");
+            assert_eq!(places["web"][0].written, expected, "{service}");
+        }
+        assert_eq!(
+            places("x: &base {ports: [80]}\nservices: {web: *base}\n")["web"][0].written,
+            Written::Unknown
+        );
     }
 
     #[test]
