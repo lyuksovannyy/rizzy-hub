@@ -17,6 +17,8 @@ const probe = document.createElement('canvas').getContext('2d', { willReadFreque
 /** Monaco only parses hex, but the panel's tokens are color-mix() strings, so let the browser resolve them. */
 function resolveColor(name: string): string {
     const element = document.createElement('span');
+    // A system with its own colours would answer the same one for every token, and hide the text.
+    element.style.forcedColorAdjust = 'none';
     element.style.color = `var(${name})`;
     document.documentElement.append(element);
     const color = getComputedStyle(element).color;
