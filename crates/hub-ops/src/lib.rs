@@ -40,7 +40,7 @@ pub use compose::{Build, Stack, StackService, Step, StreamedBuild, Volume, Volum
 pub use containers::{Action, Container, Containers, ImageRemoval, RunSpec, Service};
 pub use database::{Engine, ManagedDatabase};
 pub use error::{OpsError, Result};
-pub use health::{Health, HealthTest, Healthcheck, Until, Wait};
+pub use health::{Health, HealthTest, Healthcheck, Timing, Until, Wait};
 pub use inventory::{ContainerDetails, Image};
 pub use labels::Display;
 pub use runtime::Runtime;

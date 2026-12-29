@@ -113,16 +113,9 @@ async fn whatever_fails_the_old_containers_run_again(app: Application) -> larave
         Ok(log)
     };
 
-    // The web server alone changes, so it can be tried out.
+    // The web server alone changes.
     wiki.image("web");
-    for step in [
-        "^pull .*-web",
-        "^image inspect",
-        "^create",
-        "^run .*try",
-        "^stop",
-        "^start next",
-    ] {
+    for step in ["^pull .*-web", "^image inspect", "^create", "^stop", "^start next"] {
         wiki.put("fail", step);
         let log = undone(step).await?;
         assert!(log.contains("refused by the test"), "{step}: {log}");
@@ -135,21 +128,22 @@ async fn whatever_fails_the_old_containers_run_again(app: Application) -> larave
 
     let crashing = wiki.image("web");
     wiki.put("crashes", &crashing);
-    let log = undone("a trial that crashes").await?;
-    assert!(log.contains("✗ web doesn't stay up: it exited with code 2"), "{log}");
-    assert!(log.contains("The last lines of try."), "{log}");
+    let log = undone("a web server that ends at once").await?;
     assert!(
-        !log.contains("Stop the old web"),
-        "found out before anything stopped: {log}"
-    );
-
-    // The database changes as well, so nothing is tried out.
-    wiki.image("db");
-    let log = undone("a web server that crashes").await?;
-    assert!(
-        log.contains("▸ web is not tried out first: db changes too. It stops while the new one starts."),
+        log.contains(
+            "✗ web doesn't stay up: it exited with code 2 and was started again 8 times. The version before it runs again."
+        ),
         "{log}"
     );
+    assert!(log.contains("The last lines of next."), "{log}");
+    assert!(
+        place(&log, "Stop the old web") < place(&log, "Start the old web again"),
+        "{log}"
+    );
+
+    // The database changes as well.
+    wiki.image("db");
+    let log = undone("a web server that crashes").await?;
     assert!(
         place(&log, "Stop the old db") < place(&log, "Start the old db again"),
         "{log}"
@@ -183,7 +177,6 @@ async fn a_deploy_can_be_cancelled_in_every_phase(app: Application) -> laravel::
 
     for (step, says) in [
         ("create", "No container was touched: what ran before still runs."),
-        ("run ", "No container was touched: what ran before still runs."),
         ("stop", "The version before it runs again."),
         ("start next", "The version before it runs again."),
     ] {
@@ -202,6 +195,35 @@ async fn a_deploy_can_be_cancelled_in_every_phase(app: Application) -> laravel::
         assert_eq!(wiki.containers(), ["db", "web"], "{step}");
         assert_eq!(wiki.service().await?.status, "running");
     }
+
+    Ok(())
+}
+
+/// The old database is down for the whole of a health wait, which can take minutes.
+#[laravel::test(app = crate::hub)]
+async fn a_cancel_ends_a_health_wait(app: Application) -> laravel::Result<()> {
+    let wiki = installed(&app).await?;
+    let old = Old::of(&wiki, &["db", "web"]);
+    let slow = wiki.image("db");
+    wiki.put("slow", &slow);
+    let mut deployment = deploys::start(&wiki.service().await?, Action::Deploy, wiki.hub()).await?;
+    wiki.until_said(deployment.id, "▸ db: waiting to be healthy").await?;
+    assert_eq!(wiki.runs("db"), None, "it stopped for the new one");
+
+    assert_eq!(deploys::cancel(&mut deployment).await?, deploys::Cancellation::Asked);
+    let asked = std::time::Instant::now();
+    let ended = wiki.ended(deployment.id).await?;
+
+    assert!(asked.elapsed() < Duration::from_secs(15), "{:?}", asked.elapsed());
+    assert_eq!(ended.status, "cancelled", "{}", log(&ended));
+    assert!(
+        log(&ended).contains("✗ Cancelled before db was healthy. The version before it runs again."),
+        "{}",
+        log(&ended)
+    );
+    assert_eq!(Old::of(&wiki, &["db", "web"]), old);
+    assert_eq!(wiki.containers(), ["db", "web"]);
+    assert_eq!(wiki.service().await?.status, "running");
 
     Ok(())
 }
@@ -230,11 +252,10 @@ async fn a_deploy_replaces_only_what_changed(app: Application) -> laravel::Resul
         });
         place.unwrap_or_else(|| panic!("{call}: {calls:#?}"))
     };
-    // Tried out, and only then exchanged. It waits for the database that kept running.
+    assert!(!calls.iter().any(|call| call.contains(" try.")), "{calls:#?}");
+    // It waits for the database that kept running.
     let order = [
         at("create --name next.APP-web"),
-        at("run --detach --name try.APP-web"),
-        at("rm --force --volumes try.APP-web"),
         at("inspect --type container APP-db$"),
         at("stop APP-web"),
         at("update --restart no APP-web"),
@@ -424,6 +445,12 @@ async fn a_database_under_another_name_takes_the_data_over(app: Application) -> 
     let failed = wiki.deploy().await?;
     assert_eq!(failed.status, "failed");
     assert!(
+        log(&failed)
+            .contains("✗ postgres exited with code 2 and was started again 8 times. The version before it runs"),
+        "{}",
+        log(&failed)
+    );
+    assert!(
         place(log(&failed), "Stop the old db") < place(log(&failed), "Start postgres"),
         "{}",
         log(&failed)
@@ -436,23 +463,6 @@ async fn a_database_under_another_name_takes_the_data_over(app: Application) -> 
     assert_eq!(deployed.status, "succeeded", "{}", log(&deployed));
     assert_eq!(wiki.runs("postgres"), Some(postgres));
     assert_eq!(wiki.containers(), ["postgres", "web"]);
-
-    Ok(())
-}
-
-#[laravel::test(app = crate::hub)]
-async fn a_new_neighbour_leaves_the_trial_out(app: Application) -> laravel::Result<()> {
-    let wiki = installed(&app).await?;
-    let added = pair().replace(VOLUMES, &format!("  cache:\n    image: APP-cache:1\n{VOLUMES}"));
-    wiki.save_compose("two", &added.replace("8080", "8081")).await?;
-
-    let deployed = wiki.deploy().await?;
-
-    assert_eq!(deployed.status, "succeeded", "{}", log(&deployed));
-    let log = log(&deployed);
-    let said = "▸ web is not tried out first: cache is new. It stops while the new one starts.";
-    assert!(place(log, said) < place(log, "Stop the old web"), "{log}");
-    assert_eq!(wiki.containers(), ["cache", "db", "web"]);
 
     Ok(())
 }
@@ -712,14 +722,19 @@ async fn a_new_container_that_cannot_be_removed_never_shares_its_data(app: Appli
 }
 
 /// A new database that can't be removed, and starts beside the old one after a reboot.
-async fn waits_until_the_new_one_can_go(wiki: &Wiki, refused: &str) -> laravel::Result<()> {
+async fn waits_until_the_new_one_can_go(wiki: &Wiki, refused: &str, policy_meanwhile: &str) -> laravel::Result<()> {
     let old = Old::of(wiki, &["db", "web"]);
     let sick = wiki.image("db");
     wiki.put("sick", &sick);
     wiki.put("fail", refused);
 
     let mut row = let_go(wiki).await?;
-    assert_eq!(Old::of(wiki, &["db", "web"]), old, "nothing else runs on the data now");
+    // It runs, and nothing else runs on the data now. Of the two only the new one starts with the
+    // machine, unless its engine can't be told.
+    let mut waiting = Old::of(wiki, &["db", "web"]);
+    assert_eq!(waiting.0[0][3].take().as_deref(), Some(policy_meanwhile));
+    waiting.0[0][3].clone_from(&old.0[0][3]);
+    assert_eq!(waiting, old);
     assert_eq!(wiki.about("next.db", "state").as_deref(), Some("stopped"));
     assert_eq!(wiki.about("next.db", "restart").as_deref(), Some("always"));
     assert!(
@@ -745,7 +760,7 @@ async fn waits_until_the_new_one_can_go(wiki: &Wiki, refused: &str) -> laravel::
 #[laravel::test(app = crate::hub)]
 async fn a_new_container_that_would_start_with_the_machine_keeps_the_row(app: Application) -> laravel::Result<()> {
     let wiki = installed(&app).await?;
-    waits_until_the_new_one_can_go(&wiki, "^rm .*next\n^update --restart no next").await
+    waits_until_the_new_one_can_go(&wiki, "^rm .*next\n^update --restart no next", "no").await
 }
 
 #[laravel::test(app = crate::on_an_old_podman)]
@@ -754,7 +769,7 @@ async fn an_old_podman_keeps_the_row_until_the_new_container_is_gone(app: Applic
     wiki.image("web");
     wiki.save_compose("one", &pair()).await?;
     assert_eq!(wiki.deploy().await?.status, "succeeded");
-    waits_until_the_new_one_can_go(&wiki, "^rm .*next").await?;
+    waits_until_the_new_one_can_go(&wiki, "^rm .*next", "always").await?;
 
     // Made and never started is enough there.
     let old = Old::of(&wiki, &["db", "web"]);
@@ -897,8 +912,8 @@ async fn an_old_server_that_ends_once_it_is_back_is_told(app: Application) -> la
     let failed = wiki.deploy().await?;
 
     assert_eq!(failed.status, "failed");
-    let said = "The version before it is not back: web was started again and doesn't stay up: it ended by itself with \
-                code 0";
+    let said = "The version before it is not back: web was started again and doesn't stay up: it ended by itself, and it \
+                publishes a port, so it should keep running.";
     assert!(log(&failed).contains(said), "{}", log(&failed));
     assert_eq!(wiki.service().await?.status, "failed");
 
@@ -1009,25 +1024,6 @@ async fn a_job_that_only_unchanged_services_wait_for_can_fail_a_deploy(app: Appl
     let deployed = wiki.deploy().await?;
     assert_eq!(deployed.status, "succeeded", "{}", log(&deployed));
     assert_eq!(wiki.about("seed", "image"), Some(better));
-
-    Ok(())
-}
-
-#[laravel::test(app = crate::hub)]
-async fn a_trial_that_ends_well_says_the_way_out(app: Application) -> laravel::Result<()> {
-    let wiki = Wiki::new(&app).await?;
-    wiki.image("web");
-    wiki.save_compose("one", "  web:\n    image: APP-web:latest\n").await?;
-    assert_eq!(wiki.deploy().await?.status, "succeeded");
-    let ends = wiki.image("web");
-    wiki.put("ends", &ends);
-
-    let failed = wiki.deploy().await?;
-
-    let said = "✗ web doesn't stay up: it ended by itself with code 0 on its trial, and its restart policy says it should \
-                keep running. If it is meant to end once, set restart: on-failure, or press Stop and then Deploy, which \
-                skips the trial. No container was touched: what ran before still runs.";
-    assert!(log(&failed).contains(said), "{}", log(&failed));
 
     Ok(())
 }
@@ -1281,37 +1277,6 @@ async fn a_redeploy_replaces_what_crashes_or_is_unwell(app: Application) -> lara
 }
 
 #[laravel::test(app = crate::hub)]
-async fn a_version_without_a_port_is_tried_out_before_its_neighbours_reach_it(app: Application) -> laravel::Result<()> {
-    let wiki = Wiki::new(&app).await?;
-    wiki.image("web");
-    wiki.save_compose("one", &pair().replace("    ports: ['8080:80']\n", ""))
-        .await?;
-    assert_eq!(wiki.deploy().await?.status, "succeeded");
-    let old = Old::of(&wiki, &["db", "web"]);
-    wiki.image("db");
-    let broken = wiki.image("web");
-    wiki.put("crashes", &broken);
-    let before = wiki.calls().len();
-
-    let failed = wiki.deploy().await?;
-
-    assert_eq!(failed.status, "failed");
-    let log = log(&failed);
-    let trial = place(log, "Try web out beside the old one");
-    assert!(
-        place(log, "▸ web is not tried out yet: db changes too.") < trial,
-        "{log}"
-    );
-    assert!(place(log, "Start db") < trial, "{log}");
-    let calls = wiki.calls().split_off(before);
-    let is_start = |call: &&String| call.starts_with("start next") && call.ends_with("-web");
-    assert_eq!(calls.iter().find(is_start), None);
-    assert_eq!(Old::of(&wiki, &["db", "web"]), old);
-
-    Ok(())
-}
-
-#[laravel::test(app = crate::hub)]
 async fn the_only_container_of_a_service_is_never_a_leftover(app: Application) -> laravel::Result<()> {
     let wiki = installed(&app).await?;
     let web = wiki.about("web", "id");
@@ -1428,6 +1393,463 @@ async fn leftovers_go_and_the_version_in_service_gets_its_name(app: Application)
     let again = wiki.deploy().await?;
     assert_eq!(again.status, "succeeded", "{}", log(&again));
     assert_eq!(wiki.containers(), ["db", "web"]);
+
+    Ok(())
+}
+
+/// A service that shares nothing with its old container, and one whose data stays when it does.
+const ALONE: &str = "  web:\n    image: APP-web:latest\n";
+const CHECK: &str = "    healthcheck: {test: [CMD, 'true']}\n";
+
+/// The service with this Compose file, deployed once.
+async fn deployed(app: &Application, compose: &str) -> laravel::Result<Wiki> {
+    let wiki = Wiki::new(app).await?;
+    wiki.image("web");
+    wiki.save_compose("one", compose).await?;
+    let first = wiki.deploy().await?;
+    assert_eq!(first.status, "succeeded", "{}", log(&first));
+
+    Ok(wiki)
+}
+
+async fn told() -> laravel::Result<String> {
+    until(async || Notification::query().exists().await).await?;
+    let told = Notification::query().order_by(Notification::id.desc()).first().await?;
+
+    Ok(told.and_then(|told| told.body).unwrap_or_default())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_healthy_version_takes_over_beside_the_old_one(app: Application) -> laravel::Result<()> {
+    let wiki = deployed(&app, &format!("{DB}{ALONE}{CHECK}{VOLUMES}")).await?;
+    let before = wiki.calls().len();
+    let web = wiki.image("web");
+    wiki.put("slow", &web);
+    let deployment = deploys::start(&wiki.service().await?, Action::Deploy, wiki.hub()).await?;
+    // An interval and a timeout of a second, and the engine's three retries.
+    wiki.until_said(deployment.id, "▸ web: waiting to be healthy, 38 s at most")
+        .await?;
+
+    assert!(wiki.runs("web").is_some(), "the old one goes on");
+    assert_eq!(wiki.about("web", "starts").as_deref(), Some("x"));
+    wiki.take("slow");
+    let deployed = wiki.ended(deployment.id).await?;
+
+    assert_eq!(deployed.status, "succeeded", "{}", log(&deployed));
+    assert_eq!(wiki.runs("web"), Some(web));
+    let calls = wiki.calls().split_off(before);
+    let app_name = &wiki.service.app_name;
+    let start = format!("start next.{app_name}-web");
+    assert_eq!(calls.iter().filter(|call| **call == start).count(), 1);
+    assert!(!calls.iter().any(|call| call.contains(" try.")), "{calls:#?}");
+    assert!(!calls.iter().any(|call| call.starts_with("stop")), "{calls:#?}");
+    let removed = calls
+        .iter()
+        .position(|call| *call == format!("rm --force --volumes {app_name}-web"));
+    let asked = calls
+        .iter()
+        .position(|call| *call == format!("inspect --type container next.{app_name}-web"));
+    assert!(asked.is_some() && asked < removed, "{calls:#?}");
+    let log = log(&deployed);
+    let beside = "  web runs beside the old one until the deploy is through. Its neighbours can reach either.";
+    assert!(place(log, beside) < place(log, "▸ Start web"), "{log}");
+    assert!(!log.contains("was down for"), "{log}");
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn an_unhealthy_version_beside_the_old_one_goes(app: Application) -> laravel::Result<()> {
+    let wiki = deployed(&app, &format!("{ALONE}{CHECK}")).await?;
+    let old = Old::of(&wiki, &["web"]);
+    let sick = wiki.image("web");
+    wiki.put("sick", &sick);
+
+    let failed = wiki.deploy().await?;
+
+    let log = log(&failed);
+    assert_eq!(failed.status, "failed", "{log}");
+    assert!(
+        log.trim_end()
+            .ends_with("✗ web turned unhealthy. The version before it never stopped."),
+        "{log}"
+    );
+    assert!(log.contains("▸ Remove the new containers"), "{log}");
+    assert!(
+        !log.contains("runs beside the old one"),
+        "nobody asks for it by name: {log}"
+    );
+    assert_eq!(Old::of(&wiki, &["web"]), old);
+    assert_eq!(wiki.about("web", "starts").as_deref(), Some("x"));
+    assert_eq!(wiki.containers(), ["web"]);
+    assert_eq!(wiki.service().await?.status, "running");
+    let told = told().await?;
+    assert!(told.ends_with("The version before it still runs."), "{told}");
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn an_images_own_check_is_the_proof(app: Application) -> laravel::Result<()> {
+    let wiki = deployed(&app, &format!("{ALONE}    ports: ['8080:80']\n")).await?;
+    let old = Old::of(&wiki, &["web"]);
+    let web = wiki.image("web");
+    wiki.put("checks", &web);
+    wiki.put("sick", &web);
+
+    let failed = wiki.deploy().await?;
+
+    assert_eq!(failed.status, "failed", "{}", log(&failed));
+    assert!(log(&failed).contains("✗ web turned unhealthy."), "{}", log(&failed));
+    assert_eq!(Old::of(&wiki, &["web"]), old);
+
+    wiki.take("sick");
+    let deployed = wiki.deploy().await?;
+    assert_eq!(deployed.status, "succeeded", "{}", log(&deployed));
+    let log = log(&deployed);
+    assert!(log.contains("▸ web: waiting to be healthy, 38 s at most"), "{log}");
+    assert!(log.contains(" s at most, until it was healthy"), "{log}");
+    assert!(!log.contains("▸ Watch"), "{log}");
+    assert_eq!(wiki.runs("web"), Some(web));
+
+    Ok(())
+}
+
+/// Until now such a check held up nothing.
+#[laravel::test(app = crate::hub)]
+async fn a_check_of_the_image_that_never_passes_names_the_way_out(app: Application) -> laravel::Result<()> {
+    let wiki = Wiki::new(&app).await?;
+    let before = wiki.image("web");
+    wiki.put("checks", &before);
+    let compose = format!("{ALONE}    ports: ['8080:80']\n");
+    wiki.save_compose("one", &compose).await?;
+    assert_eq!(wiki.deploy().await?.status, "succeeded");
+    let old = Old::of(&wiki, &["web"]);
+    let web = wiki.image("web");
+    let both = format!("{before}\n{web}");
+    wiki.put("checks", &both);
+    wiki.put("sick", &both);
+
+    let failed = wiki.deploy().await?;
+
+    assert_eq!(failed.status, "failed");
+    let said = "✗ web turned unhealthy. This check comes from its image. Write your own for web under healthcheck in the \
+                Compose file, or switch it off there with disable: true. The version before it runs again.";
+    assert!(log(&failed).contains(said), "{}", log(&failed));
+    assert_eq!(Old::of(&wiki, &["web"]), old);
+
+    wiki.save_compose("two", &format!("{compose}    healthcheck: {{disable: true}}\n"))
+        .await?;
+    let calls = wiki.calls().len();
+    let deployed = wiki.deploy().await?;
+    assert_eq!(deployed.status, "succeeded", "{}", log(&deployed));
+    let made = |call: &String| call.starts_with("create") && call.contains("--no-healthcheck");
+    assert!(wiki.calls()[calls..].iter().any(made));
+    assert_eq!(wiki.runs("web"), Some(web));
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn an_images_check_says_nothing_about_a_job(app: Application) -> laravel::Result<()> {
+    let wiki = Wiki::new(&app).await?;
+    let web = wiki.image("web");
+    wiki.put("checks", &web);
+    wiki.put("ends", &web);
+    wiki.save_compose("one", &format!("{ALONE}    restart: 'no'\n")).await?;
+
+    let deployed = wiki.deploy().await?;
+
+    assert_eq!(deployed.status, "succeeded", "{}", log(&deployed));
+    assert!(!log(&deployed).contains("healthy"), "{}", log(&deployed));
+    assert!(log(&deployed).contains("▸ Watch web for 0 s\n"), "{}", log(&deployed));
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn without_a_check_the_log_says_what_the_hub_can_tell(app: Application) -> laravel::Result<()> {
+    let worker = "  worker:\n    image: APP-worker:1\n";
+    let seed = "  seed:\n    image: APP-seed:1\n    restart: 'no'\n";
+    for (compose, watches, tells) in [
+        (
+            ALONE.to_owned(),
+            "▸ Watch web for 0 s: it has no health check\n",
+            Some("  Without a health check the hub can only tell that it started, not that it works.\n"),
+        ),
+        (
+            format!("{ALONE}{worker}"),
+            "▸ Watch web and worker for 0 s: they have no health check\n",
+            Some("  Without a health check the hub can only tell that they started, not that they work.\n"),
+        ),
+        (format!("{ALONE}{CHECK}{seed}"), "▸ Watch seed for 0 s\n", None),
+        (format!("{ALONE}{CHECK}"), "", None),
+    ] {
+        let wiki = Wiki::new(&app).await?;
+        wiki.save_compose("one", &compose).await?;
+        let deployed = wiki.deploy().await?;
+
+        let log = log(&deployed);
+        assert_eq!(deployed.status, "succeeded", "{log}");
+        assert!(log.contains(watches), "{watches}{log}");
+        assert_eq!(log.contains("▸ Watch"), !watches.is_empty(), "{log}");
+        assert_eq!(log.contains("Without a health check"), tells.is_some(), "{log}");
+        assert!(tells.is_none_or(|tells| log.contains(tells)), "{log}");
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn one_part_that_fails_takes_the_others_back(app: Application) -> laravel::Result<()> {
+    let web = format!("{ALONE}    ports: ['8080:80']\n");
+    let wiki = deployed(&app, &format!("{web}{DB}{VOLUMES}")).await?;
+    let old = Old::of(&wiki, &["db", "web"]);
+    wiki.image("web");
+    let sick = wiki.image("db");
+    wiki.put("sick", &sick);
+
+    let failed = wiki.deploy().await?;
+
+    assert_eq!(failed.status, "failed");
+    let log = log(&failed);
+    assert!(
+        place(log, "▸ Start web") < place(log, "✗ db turned unhealthy."),
+        "{log}"
+    );
+    assert_eq!(Old::of(&wiki, &["db", "web"]), old, "{log}");
+    assert_eq!(wiki.containers(), ["db", "web"]);
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn one_exit_brings_the_old_one_back(app: Application) -> laravel::Result<()> {
+    let db = DB.replace(CHECK, "");
+    let wiki = deployed(&app, &format!("{db}{ALONE}    ports: ['8080:80']\n{VOLUMES}")).await?;
+    let old = Old::of(&wiki, &["db", "web"]);
+    // It runs whenever somebody looks, and only the count says that it didn't all the while.
+    let twice = wiki.image("web");
+    wiki.put("loops", &twice);
+
+    let failed = wiki.deploy().await?;
+
+    assert_eq!(failed.status, "failed", "{}", log(&failed));
+    let said = "  Without a health check it has to run on from its first start. An app that starts more than once needs \
+                one: the hub then waits until it is healthy.";
+    assert!(log(&failed).contains(said), "{}", log(&failed));
+    assert!(
+        log(&failed).contains("✗ web doesn't stay up: it was started again "),
+        "{}",
+        log(&failed)
+    );
+    assert_eq!(Old::of(&wiki, &["db", "web"]), old);
+
+    // It may have been waiting for the database that was exchanged just before it.
+    wiki.image("db");
+    let deployed = wiki.deploy().await?;
+    assert_eq!(deployed.status, "succeeded", "{}", log(&deployed));
+    assert_eq!(wiki.runs("web"), Some(twice));
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn one_that_ends_at_once_is_found_before_the_next_one_stops(app: Application) -> laravel::Result<()> {
+    let web = format!("{ALONE}    ports: ['8080:80']\n");
+    let compose = format!("{web}{DB}{VOLUMES}");
+    let wiki = deployed(&app, &compose).await?;
+    let old = Old::of(&wiki, &["db", "web"]);
+    let broken = wiki.image("web");
+    wiki.put("crashes", &broken);
+    wiki.image("db");
+    let stops_db = format!("stop {}-db", wiki.service.app_name);
+    let before = wiki.calls().len();
+
+    let failed = wiki.deploy().await?;
+
+    assert_eq!(failed.status, "failed");
+    assert!(!wiki.calls()[before..].contains(&stops_db), "{}", log(&failed));
+    assert!(log(&failed).contains("✗ web doesn't stay up"), "{}", log(&failed));
+    assert_eq!(Old::of(&wiki, &["db", "web"]), old);
+
+    // It may be waiting for one that is new in the file and starts after it.
+    let with_a_cache = format!("{web}{DB}  cache:\n    image: APP-cache:1\n{VOLUMES}");
+    wiki.save_compose("two", &with_a_cache).await?;
+    let before = wiki.calls().len();
+    let failed = wiki.deploy().await?;
+    assert_eq!(failed.status, "failed");
+    let log = log(&failed);
+    assert_eq!(log.matches("▸ Watch").count(), 1, "{log}");
+    assert!(
+        place(log, "▸ Start cache") < place(log, "▸ Watch web and cache"),
+        "{log}"
+    );
+    assert!(wiki.calls()[before..].contains(&stops_db), "{log}");
+    assert_eq!(Old::of(&wiki, &["db", "web"]), old);
+    assert_eq!(wiki.containers(), ["db", "web"]);
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_check_is_asked_again_at_the_very_end(app: Application) -> laravel::Result<()> {
+    let api = format!("  api:\n    image: APP-api:1\n{CHECK}");
+    let wiki = Wiki::new(&app).await?;
+    wiki.image("api");
+    wiki.save_compose("one", &format!("{DB}{api}{VOLUMES}")).await?;
+    assert_eq!(wiki.deploy().await?.status, "succeeded");
+    let old = Old::of(&wiki, &["api", "db"]);
+    // The file has a new service, so both checks are left to the end.
+    wiki.save_compose("two", &format!("{DB}{api}  zoo:\n    image: APP-zoo:1\n{VOLUMES}"))
+        .await?;
+    let (db, slow) = (wiki.image("db"), wiki.image("api"));
+    wiki.put("slow", &slow);
+    let deployment = deploys::start(&wiki.service().await?, Action::Deploy, wiki.hub()).await?;
+    wiki.until_said(deployment.id, "▸ api: waiting to be healthy").await?;
+    let so_far = Deployment::find_or_fail(deployment.id).await?;
+    assert!(log(&so_far).contains("db: healthy after"), "{}", log(&so_far));
+
+    wiki.put("sick", &db);
+    wiki.take("slow");
+    let failed = wiki.ended(deployment.id).await?;
+
+    assert_eq!(failed.status, "failed", "{}", log(&failed));
+    assert!(
+        log(&failed).contains("✗ db turned unhealthy. The version before it runs again."),
+        "{}",
+        log(&failed)
+    );
+    assert_eq!(Old::of(&wiki, &["api", "db"]), old);
+    assert_eq!(wiki.containers(), ["api", "db"]);
+
+    Ok(())
+}
+
+/// How often the stand-in started the old container of a service.
+fn starts(wiki: &Wiki, service: &str) -> usize {
+    wiki.about(service, "starts").map_or(0, |starts| starts.lines().count())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_job_that_finished_meanwhile_is_not_run_again(app: Application) -> laravel::Result<()> {
+    let compose = format!("{DB}  import:\n    image: APP-import:1\n    restart: 'no'\n{VOLUMES}");
+    let imports = async || -> laravel::Result<(Wiki, Deployment)> {
+        let wiki = Wiki::new(&app).await?;
+        wiki.image("import");
+        wiki.save_compose("one", &compose).await?;
+        assert_eq!(wiki.deploy().await?.status, "succeeded");
+        assert_eq!((wiki.runs("import").is_some(), starts(&wiki, "import")), (true, 1));
+        wiki.image("import");
+        let slow = wiki.image("db");
+        wiki.put("slow", &slow);
+        let deployment = deploys::start(&wiki.service().await?, Action::Deploy, wiki.hub()).await?;
+        wiki.until_said(deployment.id, "▸ db: waiting to be healthy").await?;
+        Ok((wiki, deployment))
+    };
+    let ends_well = |wiki: &Wiki| std::fs::write(wiki.path("import").join("state"), "stopped\n");
+
+    let (wiki, mut deployment) = imports().await?;
+    ends_well(&wiki)?;
+    deploys::cancel(&mut deployment).await?;
+    let cancelled = wiki.ended(deployment.id).await?;
+    assert_eq!(cancelled.status, "cancelled", "{}", log(&cancelled));
+    assert!(wiki.runs("db").is_some());
+    assert_eq!(starts(&wiki, "import"), 1, "{}", log(&cancelled));
+    assert_eq!(wiki.about("import", "restart").as_deref(), Some("no"));
+    assert_eq!(wiki.service().await?.status, "running");
+
+    // Its hub died in that wait, and the first way out didn't get through.
+    let (wiki, deployment) = imports().await?;
+    ends_well(&wiki)?;
+    let is_of = |runner: Option<String>| async move {
+        update!(Deployment::query().filter(Deployment::id.eq(deployment.id)) { runner: runner }).await
+    };
+    is_of(Some("web-of-before/1".into())).await?;
+    let asked = || wiki.calls().iter().filter(|call| call.starts_with("inspect")).count();
+    until(async || {
+        let before = asked();
+        laravel::task::sleep(Duration::from_millis(1500)).await;
+        Ok(asked() == before)
+    })
+    .await?;
+    is_of(None).await?;
+    wiki.put("fail", "^rm .*next\n^stop next");
+    let mut row = taken_over(deployment.id).await?;
+    let so_far = log(&row).to_owned();
+    assert_eq!(rollouts::undo(&wiki.hub(), &mut row, so_far).await?, Way::LetGo);
+    wiki.take("fail");
+    let mut row = taken_over(deployment.id).await?;
+    let so_far = log(&row).to_owned();
+    assert_eq!(rollouts::undo(&wiki.hub(), &mut row, so_far).await?, Way::Ended);
+    assert_eq!(starts(&wiki, "import"), 1, "{}", log(&row));
+    assert!(wiki.runs("db").is_some());
+
+    // One that was stopped halfway has to do its work.
+    let (wiki, deployment) = imports().await?;
+    wiki.put("fail", "^start next.*-import");
+    wiki.take("slow");
+    let failed = wiki.ended(deployment.id).await?;
+    assert_eq!(failed.status, "failed", "{}", log(&failed));
+    assert_eq!(starts(&wiki, "import"), 2, "{}", log(&failed));
+    assert!(wiki.runs("import").is_some());
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn never_stopped_is_said_of_what_runs(app: Application) -> laravel::Result<()> {
+    let worker = "  worker:\n    image: APP-worker:1\n";
+    let wiki = Wiki::new(&app).await?;
+    wiki.image("worker");
+    wiki.save_compose("one", &format!("{DB}{worker}{VOLUMES}")).await?;
+    assert_eq!(wiki.deploy().await?.status, "succeeded");
+    let broken = wiki.image("worker");
+    wiki.put("crashes", &broken);
+    wiki.put("hold", "^start next");
+    let before = wiki.calls().len();
+    let deployment = deploys::start(&wiki.service().await?, Action::Deploy, wiki.hub()).await?;
+    until(async || Ok(wiki.calls()[before..].iter().any(|call| call.starts_with("start next")))).await?;
+    std::fs::write(wiki.path("worker").join("state"), "stopped\n")?;
+    wiki.take("hold");
+
+    let failed = wiki.ended(deployment.id).await?;
+
+    assert_eq!(failed.status, "failed");
+    assert!(
+        log(&failed)
+            .trim_end()
+            .ends_with("The old worker doesn't run, and this deploy did not stop it."),
+        "{}",
+        log(&failed)
+    );
+    assert!(wiki.runs("db").is_some());
+    let told = told().await?;
+    assert!(!told.contains("still runs"), "{told}");
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn what_a_check_printed_stays_in_the_log(app: Application) -> laravel::Result<()> {
+    let wiki = installed(&app).await?;
+    let sick = wiki.image("db");
+    wiki.put("sick", &sick);
+    wiki.put("prints", "no route for postgres://app:hunter2@db");
+
+    let failed = wiki.deploy().await?;
+
+    let log = log(&failed);
+    assert!(
+        log.contains("  The last check of db said (exit 1): no route for postgres://app:hunter2@db\n"),
+        "{log}"
+    );
+    assert!(
+        log.contains("✗ db turned unhealthy. The version before it runs again."),
+        "{log}"
+    );
+    let told = told().await?;
+    assert!(told.contains("turned unhealthy") && !told.contains("hunter2"), "{told}");
 
     Ok(())
 }
@@ -1697,11 +2119,20 @@ async fn a_real_page_outlives_a_broken_version(app: Application) -> laravel::Res
     let first = ids().await?;
     laravel::task::sleep(Duration::from_secs(1)).await;
 
-    // Broken, and found out in the trial: nobody notices.
+    // Broken: its port is the old one's, which has to stop for it and comes back.
     let visitor = Visitor::of(PORT);
     ended.push(deploy(compose("echo no such flag; exit 2", sleep)).await?.status);
+    laravel::task::sleep(Duration::from_secs(1)).await;
     let broken = visitor.heard();
     let after_broken = ids().await?;
+
+    // A database whose check says no, with its volume.
+    let unwell = compose(&page("one"), sleep).replace("test -f /d/starts", "echo not today; exit 1");
+    let failed = deploy(unwell).await?;
+    assert!(log(&failed).contains("The last check of db said (exit 1): not today"));
+    assert!(log(&failed).contains("✗ db turned unhealthy. The version before it runs again."));
+    ended.push(failed.status);
+    let after_unwell = ids().await?;
 
     // A database that doesn't start: the old one has to stop for it and comes back.
     let visitor = Visitor::of(PORT);
@@ -1724,9 +2155,12 @@ async fn a_real_page_outlives_a_broken_version(app: Application) -> laravel::Res
     until(async || Ok(Deployment::find(removal.id).await?.is_none())).await?;
 
     println!("broken: {broken:?}\nno database: {no_database:?}\nworks: {works:?}");
-    assert_eq!(ended, ["succeeded", "failed", "failed", "succeeded"]);
-    assert_eq!((broken.1, broken.2.as_deref()), (0, Some("one")), "always answered");
+    assert_eq!(ended, ["succeeded", "failed", "failed", "failed", "succeeded"]);
+    // It is asked ten times a second.
+    assert!(broken.1 < 300, "away for less than 30 s");
+    assert_eq!(broken.2.as_deref(), Some("one"));
     assert_eq!(after_broken, first, "the same containers");
+    assert_eq!(after_unwell, first);
     assert_eq!((no_database.1, no_database.2.as_deref()), (0, Some("one")));
     assert_eq!(after_database, first);
     assert_eq!(works.2.as_deref(), Some("two"));
@@ -1735,7 +2169,10 @@ async fn a_real_page_outlives_a_broken_version(app: Application) -> laravel::Res
         "an unchanged database keeps its container"
     );
     assert_ne!(after_good["web"], first["web"]);
-    assert!(starts.lines().count() >= 3, "its own, the broken one's and its return");
+    assert!(
+        starts.lines().count() >= 5,
+        "its own, two broken ones' and its returns: {starts}"
+    );
 
     Ok(())
 }

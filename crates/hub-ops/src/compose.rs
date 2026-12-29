@@ -14,8 +14,9 @@ use serde::Serialize;
 use serde_norway::{Mapping, Value};
 
 use crate::database::Engine;
-use crate::health::{Health, Until, WAIT_CAP, Wait};
+use crate::health::{Check, Health, Until, WAIT_CAP, Wait};
 use crate::labels::{ICON_LABEL, NAME_LABEL, UPDATE_LABEL};
+use crate::steady::PATIENCE;
 use crate::{OpsError, Result, Runtime, is_valid_name, run_env};
 
 use crate::labels::RESERVED;
@@ -835,19 +836,10 @@ impl Stack {
         steps
     }
 
-    /// A wait for `container`, which runs `service`.
-    pub(crate) fn wait_for(&self, service: &str, container: String, until: Until) -> Wait {
-        let check = self
-            .services
-            .iter()
-            .find(|s| s.name == service)
-            .and_then(|s| match &s.health {
-                Some(Health::Check(check)) => Some(check),
-                _ => None,
-            });
-        // An image's own check has numbers the Compose file doesn't know.
+    /// A wait for `container`, which runs `service` and has this `check`.
+    pub(crate) fn wait_for(&self, service: &str, container: String, until: Until, check: Option<Check>) -> Wait {
         let limit = match (until, check) {
-            (Until::Healthy, Some(check)) => check.limit(),
+            (Until::Healthy, Some(check)) => check.timing.limit(),
             _ => WAIT_CAP,
         };
 
@@ -856,6 +848,14 @@ impl Stack {
             container,
             until,
             limit,
+            check,
+            is_needed: self
+                .services
+                .iter()
+                .flat_map(|other| &other.depends_on)
+                .any(|dependency| dependency.service == service && dependency.condition == Condition::ServiceHealthy),
+            may_end: false,
+            patience: Some(PATIENCE),
         }
     }
 
@@ -893,7 +893,7 @@ impl Stack {
         for (key, value) in &service.labels {
             run.extend(["--label".into(), format!("{key}={value}")]);
         }
-        for port in service.ports.iter().filter(|_| role.publishes) {
+        for port in &service.ports {
             run.extend(["--publish".into(), port.clone()]);
         }
         for mount in &service.mounts {
@@ -930,7 +930,6 @@ pub(crate) struct Role<'a> {
     /// What the stack's other containers reach it by.
     pub alias: &'a str,
     pub restart: &'a str,
-    pub publishes: bool,
 }
 
 /// Stops every container of a stack and keeps it stopped through a reboot. Podman older than
@@ -1929,7 +1928,9 @@ services:
                 "Start plain",
                 "db: waiting to be healthy",
                 "Start worker",
+                "db: waiting to be healthy",
                 "Start migrate",
+                "db: waiting to be healthy",
                 "migrate: waiting to finish",
                 "Start web",
                 "db: waiting to be healthy",
@@ -1992,17 +1993,6 @@ services:
                 "Start b",
             ]
         );
-    }
-
-    #[test]
-    fn an_images_own_check_gets_the_hubs_cap() {
-        let yaml = "services: {db: {image: x}, web: {image: x, depends_on: {db: {condition: service_healthy}}}}";
-        let stack = Stack::parse("s", yaml, &BTreeMap::new()).unwrap();
-        let steps = every_step(&stack);
-
-        let waits: Vec<&Wait> = steps.iter().filter_map(|step| step.wait.as_ref()).collect();
-        assert_eq!(waits.len(), 1, "no final wait for a check the file doesn't name");
-        assert_eq!(waits[0].limit, WAIT_CAP);
     }
 
     #[test]

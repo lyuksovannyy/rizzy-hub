@@ -13,16 +13,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::compose::{Condition, Likeness, Role, Step};
 use crate::containers::{bare_id, check_name};
-use crate::health::Until;
+use crate::health::{Check, Down, RawCheck, RestartPolicy, Timing, Until};
+use crate::steady::{ALONE, PATIENCE};
 use crate::{Container, Containers, Health, OpsError, Result, Runtime, Stack, StackService};
 
 /// In front of a container's name while it waits for its deploy to succeed.
 pub const NEXT: &str = "next.";
-/// In front of the name of one that is only tried out.
-pub const TRIAL: &str = "try.";
+/// Older hubs tried new versions out under this name.
+const TRIAL: &str = "try.";
 
-/// How often a container on trial is started again after a failure, when its own policy would.
-pub(crate) const TRIAL_RESTARTS: i64 = 5;
+/// After how many starts a container that keeps crashing can be given up.
+pub(crate) const GIVEN_UP_AFTER: i64 = 5;
 
 /// Whether a container belongs to a deploy that has not succeeded yet.
 pub fn is_on_trial(name: &str) -> bool {
@@ -39,10 +40,14 @@ pub struct Existing {
     pub running: bool,
     /// It runs at this moment, and not only between two crashes.
     pub up: bool,
+    /// It is down, and its last run ended with code 0.
+    pub ended_well: bool,
     /// How often its engine started it again.
     pub restarts: i64,
     /// Its own check says so.
     pub unhealthy: bool,
+    /// Its engine checks its health, with these numbers.
+    pub check: Option<Timing>,
     pub paused: bool,
     /// Somebody asked it to stop and its process is still there. It stays that way when the `stop`
     /// is killed: Podman starts it only after another one.
@@ -140,10 +145,7 @@ impl Existing {
 
     /// `is_to_stay` for a container whose Compose file nobody has at hand.
     pub fn has_to_stay(&self) -> bool {
-        match self.restart.as_str() {
-            "no" => false,
-            policy => !(policy.starts_with("on-failure") && self.ports.is_empty()),
-        }
+        starts_again_after_any_end(&self.restart) || !self.ports.is_empty()
     }
 
     /// Reads what `inspect --type container` printed.
@@ -171,6 +173,15 @@ struct Raw {
     host_config: RawHostConfig,
     #[serde(default)]
     mounts: Option<Vec<RawMount>>,
+    #[serde(default)]
+    config: RawConfig,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "PascalCase", default)]
+struct RawConfig {
+    /// Also of a container whose check is its image's.
+    healthcheck: Option<RawCheck>,
 }
 
 #[derive(Deserialize, Default)]
@@ -195,15 +206,8 @@ struct RawHealth {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "PascalCase", default)]
 struct RawHostConfig {
-    restart_policy: RawRestart,
+    restart_policy: RestartPolicy,
     port_bindings: Option<BTreeMap<String, Option<Vec<RawBinding>>>>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "PascalCase", default)]
-struct RawRestart {
-    name: String,
-    maximum_retry_count: u32,
 }
 
 #[derive(Deserialize, Default)]
@@ -233,18 +237,13 @@ impl Existing {
             (name, 0) => name.to_owned(),
             (name, times) => format!("{name}:{times}"),
         };
-        let is_tried_again = match policy.name.as_str() {
-            "always" | "unless-stopped" => true,
-            "on-failure" => {
-                let times = policy.maximum_retry_count;
-                raw.state.exit_code != 0 && (times == 0 || raw.restart_count < times)
-            }
-            _ => false,
+        let down = Down {
+            status: &raw.state.status,
+            exit_code: raw.state.exit_code,
+            restarts: raw.restart_count.into(),
+            stopped_by_user: raw.state.stopped_by_user,
         };
-        let comes_back = is_tried_again
-            && matches!(raw.state.status.as_str(), "exited" | "stopped")
-            && !raw.state.stopped_by_user
-            && !runtime.says_restarting();
+        let comes_back = policy.brings_back(&down, runtime);
         let paused = raw.state.status == "paused";
         let stopping = raw.state.status == "stopping";
         let health = raw.state.health.or(raw.state.healthcheck).unwrap_or_default();
@@ -255,8 +254,10 @@ impl Existing {
             image_id: bare_id(&raw.image),
             running: raw.state.running || paused || stopping || raw.state.status == "restarting" || comes_back,
             up: raw.state.running && !paused && !stopping && raw.state.status != "restarting",
+            ended_well: matches!(raw.state.status.as_str(), "exited" | "stopped") && raw.state.exit_code == 0,
             restarts: raw.restart_count.into(),
             unhealthy: health.status == "unhealthy",
+            check: raw.config.healthcheck.and_then(RawCheck::timing),
             paused,
             stopping,
             fresh: raw.restart_count == 0 && matches!(raw.state.status.as_str(), "created" | "configured"),
@@ -351,20 +352,9 @@ pub struct Change {
     /// The old container has to stop before the new one starts: they would share a port of the
     /// machine or data, or the work is to be done once.
     pub exclusive: bool,
-    pub rehearsal: Rehearsal,
     /// The hub's names that lead elsewhere since the old container was made, when nothing but them
     /// asks for a new one.
     pub misled_by: BTreeSet<String>,
-}
-
-/// Whether a new container is tried out, out of reach of its neighbours, before anything stops.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Rehearsal {
-    Wanted,
-    /// It can't be, or nothing runs that it could protect.
-    None,
-    /// Its neighbours are not the ones it will have: "db changes too".
-    Skipped(String),
 }
 
 /// One service's turn in the switch from the old containers to the new ones.
@@ -377,13 +367,12 @@ pub struct Turn {
     pub aside: Vec<Existing>,
     /// Until what it depends on is there.
     pub waits: Vec<Step>,
-    /// A trial that had to wait for the neighbours that change with it, for one that starts beside
-    /// the old container: its neighbours reach both as soon as it runs.
-    pub trial: Option<Trial>,
     /// Stops what is in the way and keeps it stopped through a reboot.
     pub hold: Vec<Step>,
     /// Starts the new one and waits for its check.
     pub start: Vec<Step>,
+    /// Every changed service whose turn comes later still answers from its old container.
+    pub settled: bool,
 }
 
 impl Rollout {
@@ -426,30 +415,12 @@ impl Rollout {
         };
         let (unchanged, changed): (Vec<&StackService>, Vec<&StackService>) =
             stack.services.iter().partition(|service| is_unchanged(service));
-        let added = stack
-            .services
-            .iter()
-            .find(|service| old(&service.name).is_none())
-            .map(|service| service.name.as_str());
 
         let changes = changed
             .iter()
             .map(|service| Change {
                 service: service.name.clone(),
                 exclusive: is_one_shot(stack, service) || writes(service) || has_fixed_port(service),
-                rehearsal: match service
-                    .depends_on
-                    .iter()
-                    .find(|dependency| changed.iter().any(|other| other.name == dependency.service))
-                {
-                    _ if is_one_shot(stack, service) || writes(service) => Rehearsal::None,
-                    _ if !old(&service.name).is_some_and(|old| old.running) => Rehearsal::None,
-                    Some(dependency) => Rehearsal::Skipped(format!("{} changes too", dependency.service)),
-                    None => match added {
-                        Some(added) => Rehearsal::Skipped(format!("{added} is new")),
-                        None => Rehearsal::Wanted,
-                    },
-                },
                 misled_by: misled.remove(&service.name).unwrap_or_default(),
             })
             .collect();
@@ -509,7 +480,6 @@ impl Rollout {
                 name: &self.container_of(stack, &service.name),
                 alias: &service.name,
                 restart,
-                publishes: true,
             },
         );
 
@@ -522,7 +492,11 @@ impl Rollout {
         let kept: BTreeSet<String> = self.unchanged.iter().map(|name| stack.container_name(name)).collect();
         let replaceable: Vec<&Existing> = old.iter().filter(|container| !kept.contains(&container.name)).collect();
         let mut held: BTreeSet<&str> = BTreeSet::new();
-        let mut waited: BTreeSet<(&str, Until)> = BTreeSet::new();
+        let mut finished: BTreeSet<&str> = BTreeSet::new();
+        // New containers that already run and that another one may be waiting for: those whose check
+        // isn't answered yet, and those without one.
+        let mut unproven: BTreeSet<&str> = BTreeSet::new();
+        let mut unchecked: BTreeSet<&str> = BTreeSet::new();
         let mut turns = Vec::new();
 
         for (place, change) in self.changes.iter().enumerate() {
@@ -546,14 +520,20 @@ impl Rollout {
                 .depends_on
                 .iter()
                 .filter_map(|dependency| {
-                    let until = match dependency.condition {
-                        Condition::ServiceStarted => return None,
-                        Condition::ServiceHealthy => Until::Healthy,
-                        Condition::ServiceCompletedSuccessfully => Until::Finished,
-                    };
-                    waited
-                        .insert((&dependency.service, until))
-                        .then(|| self.wait(stack, &dependency.service, until))
+                    let of = dependency.service.as_str();
+                    match dependency.condition {
+                        Condition::ServiceStarted => None,
+                        // Asked again for every dependent: minutes can lie between two of them.
+                        Condition::ServiceHealthy => {
+                            unproven.remove(of);
+                            let patience = unproven.is_empty().then_some(PATIENCE);
+                            Some(self.wait_until_healthy(stack, of, old, new, patience))
+                        }
+                        Condition::ServiceCompletedSuccessfully => {
+                            unchecked.remove(of);
+                            finished.insert(of).then(|| self.wait_until_finished(stack, of))
+                        }
+                    }
                 })
                 .collect();
 
@@ -569,11 +549,20 @@ impl Rollout {
                 let name = stack.container_name(&later.service);
                 !held.contains(name.as_str()) && old.iter().any(|old| old.name == name && old.running)
             });
-            if later_ones_answer && has_check(service) {
-                start.push(self.wait(stack, &service.name, Until::Healthy));
+            // The end of a job somebody waits for is its proof.
+            let is_checked = !is_waited_for(stack, &service.name) && check_of(stack, service, made).is_some();
+            if later_ones_answer && is_checked {
+                let patience = match unchecked.is_empty() {
+                    true => ALONE,
+                    false => PATIENCE,
+                };
+                let patience = unproven.is_empty().then_some(patience);
+                start.push(self.own_wait(stack, service, new, patience));
+            } else if is_checked {
+                unproven.insert(&service.name);
+            } else {
+                unchecked.insert(&service.name);
             }
-            let is_untried = !change.exclusive && matches!(change.rehearsal, Rehearsal::Skipped(_));
-
             turns.push(Turn {
                 service: service.name.clone(),
                 hold: aside
@@ -583,10 +572,8 @@ impl Rollout {
                 aside: aside.into_iter().cloned().collect(),
                 container,
                 waits,
-                trial: (is_untried && later_ones_answer)
-                    .then(|| Trial::of(stack, &service.name))
-                    .flatten(),
                 start,
+                settled: later_ones_answer,
             });
         }
 
@@ -596,7 +583,11 @@ impl Rollout {
     /// A deploy has succeeded only once every new service with a check of its own is healthy,
     /// including one already waited for: it may have turned unhealthy since. And once every new job
     /// is through that only services which stay as they are would wait for.
-    pub fn last_waits(&self, stack: &Stack) -> Vec<Step> {
+    ///
+    /// `unproven` are the services with a check that was not waited for when their turn came.
+    pub fn last_waits(&self, stack: &Stack, new: &[Existing], unproven: &BTreeSet<String>) -> Vec<Step> {
+        let mut unproven = unproven.clone();
+
         stack
             .services
             .iter()
@@ -604,66 +595,116 @@ impl Rollout {
             .filter_map(|service| {
                 let mut dependents = finish_dependents(stack, &service.name).peekable();
                 if dependents.peek().is_none() {
-                    return has_check(service).then(|| self.wait(stack, &service.name, Until::Healthy));
+                    let is_checked = check_of(stack, service, self.made(stack, &service.name, new)).is_some();
+                    return is_checked.then(|| {
+                        unproven.remove(&service.name);
+                        let patience = unproven.is_empty().then_some(PATIENCE);
+                        self.own_wait(stack, service, new, patience)
+                    });
                 }
                 let was_waited_for = dependents.any(|dependent| self.changes(&dependent.name));
 
-                (!was_waited_for).then(|| self.wait(stack, &service.name, Until::Finished))
+                (!was_waited_for).then(|| self.wait_until_finished(stack, &service.name))
             })
             .collect()
     }
 
-    fn wait(&self, stack: &Stack, service: &str, until: Until) -> Step {
-        Step::wait(stack.wait_for(service, self.container_of(stack, service), until))
+    /// The changed services that a health check proves. Whatever is neither among them nor waited for
+    /// until it ends has to be watched.
+    pub fn checked(&self, stack: &Stack, new: &[Existing]) -> BTreeSet<String> {
+        stack
+            .services
+            .iter()
+            .filter(|service| self.changes(&service.name) && !is_waited_for(stack, &service.name))
+            .filter(|service| check_of(stack, service, self.made(stack, &service.name, new)).is_some())
+            .map(|service| service.name.clone())
+            .collect()
+    }
+
+    /// The new container of a service, among those the deploy made.
+    fn made<'a>(&self, stack: &Stack, service: &str, new: &'a [Existing]) -> Option<&'a Existing> {
+        let name = self.container_of(stack, service);
+        new.iter().find(|container| container.name == name)
+    }
+
+    fn wait_until_finished(&self, stack: &Stack, service: &str) -> Step {
+        Step::wait(stack.wait_for(service, self.container_of(stack, service), Until::Finished, None))
+    }
+
+    /// The wait of a dependent for this service, whose container may be a new or an old one.
+    fn wait_until_healthy(
+        &self,
+        stack: &Stack,
+        service: &str,
+        old: &[Existing],
+        new: &[Existing],
+        patience: Option<u32>,
+    ) -> Step {
+        let container = self.container_of(stack, service);
+        let stands = new.iter().chain(old).find(|standing| standing.name == container);
+        let check = stack
+            .services
+            .iter()
+            .find(|other| other.name == service)
+            .and_then(|service| match check_of(stack, service, stands) {
+                // It may be a job, whose image's check says nothing of it. Whoever waits decides.
+                None => stands?.check.map(|timing| Check {
+                    timing,
+                    from_image: true,
+                }),
+                check => check,
+            });
+
+        let mut wait = stack.wait_for(service, container, Until::Healthy, check);
+        wait.patience = patience;
+
+        Step::wait(wait)
+    }
+
+    /// The wait of the deploy itself for the new container of a service that has a check.
+    fn own_wait(&self, stack: &Stack, service: &StackService, new: &[Existing], patience: Option<u32>) -> Step {
+        let container = self.container_of(stack, &service.name);
+        let check = check_of(stack, service, self.made(stack, &service.name, new));
+        let mut wait = stack.wait_for(&service.name, container, Until::Healthy, check);
+        wait.may_end = !is_to_stay(stack, service);
+        wait.patience = patience;
+
+        Step::wait(wait)
     }
 }
 
-/// A try of a service's new version beside the old one: without its ports, and under an alias
-/// none of its neighbours asks for.
-#[derive(Debug, Clone)]
-pub struct Trial {
-    pub container: String,
-    pub start: Step,
-    /// Without a check of its own it only has to stay up.
-    pub check: Option<Step>,
-}
-
-impl Trial {
-    pub fn of(stack: &Stack, service: &str) -> Option<Self> {
-        let service = stack.services.iter().find(|s| s.name == service)?;
-        let container = format!("{TRIAL}{}", stack.container_name(&service.name));
-        let restart = match service.restart.as_str() {
-            "no" => "no".to_owned(),
-            _ => format!("on-failure:{TRIAL_RESTARTS}"),
-        };
-        let args = stack.container_args(
-            &["run", "--detach"],
-            service,
-            Role {
-                name: &container,
-                alias: &format!("try-{}", service.name),
-                restart: &restart,
-                publishes: false,
-            },
-        );
-
-        Some(Self {
-            start: Step::new(format!("Try {} out beside the old one", service.name), args)
-                .with_env(service.env.clone()),
-            check: has_check(service)
-                .then(|| Step::wait(stack.wait_for(&service.name, container.clone(), Until::Healthy))),
-            container,
-        })
+/// The check that proves a service's container, if any. The file decides whether there is one, and the
+/// container knows the numbers its engine uses: Docker takes those the file leaves out from the image.
+pub(crate) fn check_of(stack: &Stack, service: &StackService, container: Option<&Existing>) -> Option<Check> {
+    let engines = container.and_then(|container| container.check);
+    match &service.health {
+        Some(Health::Check(check)) => Some(Check {
+            timing: engines.unwrap_or_else(|| check.timing()),
+            from_image: false,
+        }),
+        Some(Health::Disabled) => None,
+        // A migration often runs the app's image, whose check asks a server the job never starts.
+        None if is_one_shot(stack, service) && !is_to_stay(stack, service) => None,
+        None => engines.map(|timing| Check {
+            timing,
+            from_image: true,
+        }),
     }
-}
-
-fn has_check(service: &StackService) -> bool {
-    matches!(service.health, Some(Health::Check(_)))
 }
 
 /// Whether a service does its work once and ends.
 pub fn is_one_shot(stack: &Stack, service: &StackService) -> bool {
-    service.restart == "no" || finish_dependents(stack, &service.name).next().is_some()
+    service.restart == "no" || is_waited_for(stack, &service.name)
+}
+
+/// Whether others start only once this service has finished.
+pub(crate) fn is_waited_for(stack: &Stack, service: &str) -> bool {
+    finish_dependents(stack, service).next().is_some()
+}
+
+/// Whether a restart policy starts a container again however it ended.
+pub(crate) fn starts_again_after_any_end(policy: &str) -> bool {
+    policy != "no" && !policy.starts_with("on-failure")
 }
 
 /// The services that start only once this one has finished.
@@ -675,10 +716,10 @@ fn finish_dependents<'a>(stack: &'a Stack, service: &'a str) -> impl Iterator<It
     })
 }
 
-/// Whether a service that ends with code 0 is down, and not done: one that restarts only after a
-/// failure may be a job, unless it publishes a port.
+/// Whether a service that ends with code 0 is down, and not done. One that nothing starts again after
+/// that may be a job, unless it publishes a port.
 pub fn is_to_stay(stack: &Stack, service: &StackService) -> bool {
-    !is_one_shot(stack, service) && !(service.restart.starts_with("on-failure") && service.ports.is_empty())
+    !is_waited_for(stack, &service.name) && (starts_again_after_any_end(&service.restart) || !service.ports.is_empty())
 }
 
 /// Whether a service can write to data that outlives its container.
@@ -895,7 +936,10 @@ impl Containers {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::time::Duration;
+
     use super::*;
+    use crate::health::WAIT_CAP;
 
     /// What the engine of a test's machine has.
     #[derive(Default)]
@@ -1048,7 +1092,7 @@ pub(crate) mod tests {
         steps.extend(creates);
         let mut machine = Machine::default();
         steps.extend(switch(&mut machine, stack, &rollout, old).0);
-        steps.extend(rollout.last_waits(stack));
+        steps.extend(rollout.last_waits(stack, &[], &BTreeSet::new()));
         steps
     }
 
@@ -1256,11 +1300,13 @@ volumes: {data: {}}
         let changed = stack(&PAIR.replace("80:80", "81:80"));
         let rollout = decide(&changed, &images, &old);
         assert_eq!(rollout.unchanged, ["db"]);
-        assert_eq!(rollout.changes[0].rehearsal, Rehearsal::Wanted);
         let (_, turns) = switch(&mut machine, &changed, &rollout, &old);
         assert_eq!(turns.len(), 1);
         assert_eq!(turns[0].waits[0].wait.as_ref().unwrap().container, "s-db");
-        assert!(rollout.last_waits(&changed).is_empty(), "nothing new has a check");
+        assert!(
+            rollout.last_waits(&changed, &[], &BTreeSet::new()).is_empty(),
+            "nothing new has a check"
+        );
 
         // ...unless its image moved on, or it isn't the container that deploy left, or it crashes or
         // is unwell.
@@ -1333,73 +1379,6 @@ volumes: {data: {}}
     }
 
     #[test]
-    fn a_trial_needs_the_neighbours_it_will_have() {
-        let mut machine = Machine::default();
-        machine.deploy(&stack(PAIR));
-        let old = machine.all();
-        let rehearsal = |yaml: &str, service: &str| {
-            let rollout = plan(&stack(yaml), &old);
-            let change = rollout.changes.into_iter().find(|change| change.service == service);
-            change.unwrap().rehearsal
-        };
-
-        assert_eq!(rehearsal(PAIR, "db"), Rehearsal::None, "it would write to the data");
-        assert_eq!(rehearsal(PAIR, "web"), Rehearsal::Skipped("db changes too".into()));
-        let added = PAIR
-            .replace("    depends_on: {db: {condition: service_healthy}}\n", "")
-            .replace("volumes: {data", "  cache: {image: x}\nvolumes: {data");
-        assert_eq!(rehearsal(&added, "web"), Rehearsal::Skipped("cache is new".into()));
-        assert_eq!(rehearsal(&added, "cache"), Rehearsal::None);
-        assert!(
-            plan(&stack(PAIR), &[])
-                .changes
-                .iter()
-                .all(|change| change.rehearsal == Rehearsal::None)
-        );
-    }
-
-    #[test]
-    fn one_that_starts_beside_the_old_one_is_tried_out_when_its_turn_comes() {
-        let web = |tag: u8| format!("  web: {{image: 'x:{tag}', depends_on: [db]}}\n");
-        let of = |rest: &str| {
-            stack(&format!(
-                "services:\n  db: {{image: x, volumes: ['data:/d']}}\n{rest}{DATA}"
-            ))
-        };
-        let mut machine = Machine::default();
-        machine.deploy(&of(&web(1)));
-        let old = machine.all();
-        let tried = |after: &Stack| {
-            let mut machine = Machine::default();
-            let (_, turns) = switch(&mut machine, after, &plan(after, &old), &old);
-            let web = turns.into_iter().find(|turn| turn.service == "web").unwrap();
-            web.trial.map(|trial| trial.container)
-        };
-
-        assert_eq!(tried(&of(&web(2))).as_deref(), Some("try.s-web"));
-        let with_a_port = web(2).replace("depends_on", "ports: ['80:80'], depends_on");
-        assert_eq!(tried(&of(&with_a_port)), None, "nobody reaches it beside the old one");
-        let before_a_new_one = format!("{}  zoo: {{image: x, depends_on: [web]}}\n", web(2));
-        assert_eq!(tried(&of(&before_a_new_one)), None, "a neighbour is yet to come");
-    }
-
-    #[test]
-    fn a_trial_is_out_of_reach() {
-        let mut stack = stack("services: {web: {image: x, ports: ['80:80'], environment: {A: b}}}");
-        stack.runtime = Runtime::Docker;
-        let trial = Trial::of(&stack, "web").unwrap();
-        let args = trial.start.args.join(" ");
-
-        assert_eq!(trial.container, "try.s-web");
-        assert!(
-            args.starts_with("run --detach --name try.s-web --network name=s,alias=try-web --restart on-failure:5")
-        );
-        assert!(!args.contains("--publish"));
-        assert_eq!(trial.start.env, [("A".to_owned(), "b".to_owned())]);
-        assert!(trial.check.is_none());
-    }
-
-    #[test]
     fn a_job_runs_again_after_the_old_one() {
         let of = |tag: u8| {
             format!(
@@ -1414,7 +1393,6 @@ volumes: {data: {}}
         let rollout = plan(&after, &old);
 
         assert!(rollout.changes[0].exclusive);
-        assert_eq!(rollout.changes[0].rehearsal, Rehearsal::None);
         let (_, turns) = switch(&mut machine, &after, &rollout, &old);
         assert!(turns[0].hold.is_empty(), "it has ended");
         assert_eq!(turns[0].aside[0].name, "s-seed");
@@ -1442,6 +1420,45 @@ volumes: {data: {}}
         assert_eq!(waits(&machine.all()), 1);
         machine.containers.get_mut("s-b").unwrap().running = false;
         assert_eq!(waits(&machine.all()), 0);
+    }
+
+    #[test]
+    fn one_that_crashes_gets_time_for_what_it_may_be_waiting_for() {
+        let checked = "healthcheck: {test: x}";
+        // Whether each turn is settled, and the patience of the wait it ends with.
+        let turns = |yaml: &str, old: &[Existing]| -> Vec<(bool, Option<Option<u32>>)> {
+            let stack = stack(yaml);
+            let mut machine = Machine::default();
+            let (_, turns) = switch(&mut machine, &stack, &plan(&stack, old), old);
+            let own = |turn: &Turn| turn.start.last().unwrap().wait.as_ref().map(|wait| wait.patience);
+            turns.iter().map(|turn| (turn.settled, own(turn))).collect()
+        };
+
+        let alone = format!("services: {{a: {{image: x, {checked}}}}}");
+        assert_eq!(turns(&alone, &[]), [(true, Some(Some(ALONE)))]);
+        let plain = format!("services: {{a: {{image: x}}, b: {{image: x, {checked}}}}}");
+        assert_eq!(turns(&plain, &[]), [(false, None), (true, Some(Some(PATIENCE)))]);
+        let both = format!("services: {{a: {{image: x, {checked}}}, b: {{image: x, {checked}}}}}");
+        assert_eq!(turns(&both, &[]), [(false, None), (true, Some(None))]);
+        let mut machine = Machine::default();
+        machine.deploy(&stack(&both));
+        assert_eq!(
+            turns(&both, &machine.all()),
+            [(true, Some(Some(ALONE))), (true, Some(Some(ALONE)))],
+            "the first is healthy by then"
+        );
+
+        // At the end the one that was left out is asked first or last.
+        let (stack, mut machine) = (stack(&both), Machine::default());
+        let rollout = plan(&stack, &[]);
+        switch(&mut machine, &stack, &rollout, &[]);
+        let last = |unproven: &str| -> Vec<Option<u32>> {
+            let unproven = BTreeSet::from([unproven.to_owned()]);
+            let waits = rollout.last_waits(&stack, &machine.all(), &unproven).into_iter();
+            waits.map(|step| step.wait.unwrap().patience).collect()
+        };
+        assert_eq!(last("a"), [Some(PATIENCE), Some(PATIENCE)]);
+        assert_eq!(last("b"), [None, Some(PATIENCE)]);
     }
 
     #[test]
@@ -1552,13 +1569,253 @@ volumes: {data: {}}
                     only: Some(&changes.iter().map(|name| (*name).to_owned()).collect()),
                 },
             );
-            let waits = rollout.last_waits(&stack).into_iter().filter_map(|step| step.wait);
+            let waits = rollout
+                .last_waits(&stack, &[], &BTreeSet::new())
+                .into_iter()
+                .filter_map(|step| step.wait);
             waits.map(|wait| (wait.container, wait.until)).collect()
         };
 
         assert_eq!(last(&["seed"]), [("next.s-seed".to_owned(), Until::Finished)]);
         assert!(last(&["seed", "web"]).is_empty(), "web's turn waited for it");
         assert!(last(&["web"]).is_empty());
+    }
+
+    /// Containers as both engines print them right after their `create`.
+    #[test]
+    fn an_images_check_is_read_from_the_container() {
+        let check = |check: &str| {
+            let json = format!(r#"[{{"Id":"a1","State":{{"Status":"created"}},"Config":{{{check}}}}}]"#);
+            Existing::parse(&json, Runtime::Docker).unwrap().remove(0).check
+        };
+        let seconds = |seconds: u64| Some(Duration::from_secs(seconds));
+
+        // Podman fills in every number, Docker leaves out what nobody set.
+        assert_eq!(
+            check(
+                r#""Healthcheck":{"Test":["CMD-SHELL","true"],"Interval":7000000000,"Timeout":30000000000,"Retries":3}"#
+            ),
+            Some(Timing {
+                start_period: None,
+                interval: seconds(7),
+                timeout: seconds(30),
+                retries: Some(3),
+            })
+        );
+        let docker = check(r#""Healthcheck":{"Test":["CMD","ak"],"Interval":0,"StartPeriod":120000000000}"#).unwrap();
+        assert_eq!((docker.start_period, docker.retries), (seconds(120), None));
+        assert_eq!(
+            docker.limit(),
+            Duration::from_secs(120 + 4 * 60 + 30),
+            "zero is not set"
+        );
+        for none in [
+            r#""Healthcheck":{"Test":["NONE"]}"#,
+            r#""Healthcheck":{"Test":[]}"#,
+            r#""Healthcheck":{}"#,
+            r#""Healthcheck":null"#,
+            "",
+        ] {
+            assert_eq!(check(none), None, "{none}");
+        }
+    }
+
+    #[test]
+    fn the_file_goes_before_the_image() {
+        let ours = Timing {
+            interval: Some(Duration::from_secs(300)),
+            ..Timing::default()
+        };
+        let container = Existing {
+            check: Some(ours),
+            ..Existing::default()
+        };
+        let of_file = "healthcheck: {test: x, interval: 5s}";
+        // What the container has, and whether that counts and is the image's.
+        for (settings, expected) in [
+            (of_file, Some(false)),
+            ("healthcheck: {disable: true}", None),
+            ("restart: always", Some(true)),
+            ("restart: 'no'", None),
+            ("restart: 'no', ports: ['80:80']", Some(true)),
+            ("restart: on-failure", Some(true)),
+            ("restart: on-failure, ports: ['80:80']", Some(true)),
+        ] {
+            let stack = stack(&format!("services: {{web: {{image: x, {settings}}}}}"));
+            let check = check_of(&stack, &stack.services[0], Some(&container));
+            assert_eq!(check.map(|check| check.from_image), expected, "{settings}");
+            assert!(
+                check.is_none_or(|check| check.timing == ours),
+                "the engine's numbers: {settings}"
+            );
+        }
+        let job = stack(
+            "services: {web: {image: x}, app: {image: x, depends_on: {web: {condition: service_completed_successfully}}}}",
+        );
+        let web = job.services.iter().find(|service| service.name == "web").unwrap();
+        assert_eq!(
+            check_of(&job, web, Some(&container)),
+            None,
+            "somebody waits for its end"
+        );
+
+        let stack = stack(&format!("services: {{web: {{image: x, {of_file}}}}}"));
+        let web = &stack.services[0];
+        let check = check_of(&stack, web, Some(&Existing::default())).unwrap();
+        assert_eq!(check.timing.interval, Some(Duration::from_secs(5)), "all there is");
+    }
+
+    #[test]
+    fn an_images_own_check_brings_its_own_numbers() {
+        let stack =
+            stack("services: {db: {image: x}, web: {image: x, depends_on: {db: {condition: service_healthy}}}}");
+        let mut machine = Machine::default();
+        let rollout = plan(&stack, &[]);
+        switch(&mut machine, &stack, &rollout, &[]);
+        let limits = |new: &[Existing]| -> Vec<(bool, Duration)> {
+            let turns = rollout.turns(&stack, &[], new, true);
+            let last = rollout.last_waits(&stack, new, &BTreeSet::new());
+            let steps = turns
+                .iter()
+                .flat_map(|turn| turn.waits.iter().chain(&turn.start))
+                .chain(&last);
+            steps
+                .filter_map(|step| step.wait.as_ref())
+                .map(|wait| (wait.check.is_some_and(|check| check.from_image), wait.limit))
+                .collect()
+        };
+
+        let mut new = machine.all();
+        assert_eq!(
+            limits(&new),
+            [(false, WAIT_CAP)],
+            "without a check the first look fails it"
+        );
+        let db = new
+            .iter_mut()
+            .find(|container| container.name.ends_with("-db"))
+            .unwrap();
+        db.check = Some(Timing {
+            interval: Some(Duration::from_secs(300)),
+            ..Timing::default()
+        });
+        let limit = Duration::from_secs(600);
+        assert_eq!(
+            limits(&new),
+            [(true, limit), (true, limit)],
+            "its dependent's, and the last one"
+        );
+        new.retain(|container| !container.name.ends_with("-db"));
+        // An unchanged one is asked with the numbers of the container that runs.
+        let only = Rollout {
+            unchanged: vec!["db".into()],
+            changes: rollout
+                .changes
+                .iter()
+                .filter(|change| change.service == "web")
+                .cloned()
+                .collect(),
+            ..rollout.clone()
+        };
+        let old = [Existing {
+            name: "s-db".into(),
+            check: Some(Timing {
+                interval: Some(Duration::from_secs(1)),
+                timeout: Some(Duration::from_secs(1)),
+                ..Timing::default()
+            }),
+            ..Existing::default()
+        }];
+        let waits = only.turns(&stack, &old, &new, true).remove(0).waits;
+        assert_eq!(waits[0].wait.as_ref().unwrap().limit, Duration::from_secs(4 * 2 + 30));
+    }
+
+    #[test]
+    fn a_server_that_nothing_starts_again_has_to_stay() {
+        for (settings, stays, job) in [
+            ("restart: 'no'", false, true),
+            ("restart: 'no', ports: ['80:80']", true, false),
+            ("restart: on-failure", false, false),
+            ("restart: 'on-failure:3', ports: ['80:80']", true, false),
+            ("restart: always", true, false),
+        ] {
+            let stack = stack(&format!("services: {{web: {{image: x, {settings}}}}}"));
+            let web = &stack.services[0];
+            assert_eq!(is_to_stay(&stack, web), stays, "{settings}");
+            assert_eq!(is_one_shot(&stack, web) && !is_to_stay(&stack, web), job, "{settings}");
+            let mut machine = Machine::default();
+            machine.deploy(&stack);
+            assert_eq!(machine.get("s-web").has_to_stay(), stays, "{settings}");
+        }
+    }
+
+    #[test]
+    fn a_job_somebody_waits_for_is_never_asked_for_its_health() {
+        let stack = stack(
+            "services: {migrate: {image: x, restart: 'no', healthcheck: {test: x}}, web: {image: x, depends_on: {migrate: {condition: service_completed_successfully}}}}",
+        );
+        let mut machine = Machine::default();
+        machine.deploy(&stack);
+        let old = machine.all();
+        let rollout = plan(&stack, &old);
+        let (_, turns) = switch(&mut machine, &stack, &rollout, &old);
+
+        assert!(turns[0].settled && turns[0].service == "migrate");
+        assert!(turns[0].start.iter().all(|step| step.wait.is_none()));
+        assert_eq!(turns[1].waits[0].wait.as_ref().unwrap().until, Until::Finished);
+        assert!(rollout.checked(&stack, &machine.all()).is_empty());
+        let alone = Rollout {
+            changes: vec![rollout.changes[0].clone()],
+            ..rollout
+        };
+        let last = alone.last_waits(&stack, &machine.all(), &BTreeSet::new());
+        assert_eq!(last[0].wait.as_ref().unwrap().until, Until::Finished);
+    }
+
+    #[test]
+    fn every_new_container_is_waited_for_or_watched() {
+        let stack = stack(
+            "services:
+  checked: {image: x, healthcheck: {test: x}}
+  image: {image: x}
+  plain: {image: x}
+  off: {image: x, healthcheck: {disable: true}}
+  seed: {image: x, restart: 'no'}
+  worker: {image: x, restart: on-failure}
+  migrate: {image: x, restart: 'no', healthcheck: {test: x}}
+  web: {image: x, depends_on: {migrate: {condition: service_completed_successfully}}}",
+        );
+        let mut machine = Machine::default();
+        let rollout = plan(&stack, &[]);
+        switch(&mut machine, &stack, &rollout, &[]);
+        let mut new = machine.all();
+        for container in &mut new {
+            let has_one = ["image", "seed"].iter().any(|name| container.name.ends_with(name));
+            container.check = has_one.then(Timing::default);
+        }
+
+        let checked = rollout.checked(&stack, &new);
+        assert_eq!(checked, ["checked", "image"].map(str::to_owned).into());
+        let healthy: BTreeSet<String> = rollout
+            .last_waits(&stack, &new, &BTreeSet::new())
+            .into_iter()
+            .filter_map(|step| step.wait)
+            .map(|wait| wait.service)
+            .collect();
+        assert_eq!(healthy, checked, "each of them is asked at the end");
+        let started = crate::steady::Started {
+            containers: rollout.new_containers(&stack),
+            checked: checked.clone(),
+            ..Default::default()
+        };
+        let mut covered = crate::steady::tests::names(&stack, &started);
+        assert_eq!(covered, ["off", "plain", "seed", "web", "worker"]);
+        covered.extend(checked);
+        covered.push("migrate".into());
+        covered.sort();
+        let mut all: Vec<String> = stack.services.iter().map(|service| service.name.clone()).collect();
+        all.sort();
+        assert_eq!(covered, all);
     }
 
     #[test]

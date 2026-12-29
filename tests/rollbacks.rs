@@ -452,7 +452,7 @@ async fn a_cancelled_deploy_whose_step_fails_is_cancelled_and_quiet(app: Applica
 
     let log = cancelled("^start next.*-web").await?;
     assert!(log.contains("refused by the test"), "{log}");
-    assert!(log.contains("The version before it runs again."), "{log}");
+    assert!(log.contains("The version before it never stopped."), "{log}");
     assert_eq!(wiki.runs("web"), Some(web));
     assert_eq!(wiki.service().await?.status, "running");
 
@@ -487,7 +487,7 @@ async fn a_cancel_counts_until_the_old_containers_go(app: Application) -> larave
     assert_eq!(deployment.status, "cancelled");
     let log = deployment.log.unwrap_or_default();
     assert!(
-        log.contains("Cancelled before the old containers were removed. The version before it runs again."),
+        log.contains("Cancelled before the old containers were removed. The version before it never stopped."),
         "{log}"
     );
     assert_eq!(wiki.runs("web"), Some(web));
@@ -864,7 +864,7 @@ async fn a_rollback_cancelled_halfway_leaves_the_newer_version(app: Application)
     let log = rollback.log.unwrap_or_default();
     assert_eq!(rollback.status, "cancelled");
     assert!(log.contains("stay as they were before the rollback"), "{log}");
-    assert!(log.contains("The version before it runs again."), "{log}");
+    assert!(log.contains("The version before it never stopped."), "{log}");
     assert_eq!(wiki.runs("web"), Some(web));
     assert!(wiki.service().await?.compose.starts_with("# two"));
 

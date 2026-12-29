@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use hub_ops::{Containers, Stack, Step};
+use hub_ops::{Containers, OpsError, Stack, Step};
 
 mod common;
 
@@ -91,14 +91,23 @@ services:
     )
     .await;
 
-    let result = deploy(&engine, &stack).await;
+    common::run(&engine, &stack.prepare_steps()).await.unwrap();
+    let (rollout, made) = common::create(&engine, &stack, &[]).await;
+    let turn = rollout.turns(&stack, &[], &made, true).remove(0);
+    let (wait, start) = turn.start.split_last().unwrap();
+    common::run(&engine, start).await.unwrap();
+    let result = engine.step(wait).await;
     clean_up(&engine, &stack).await;
-    let (title, error) = result.expect_err("an unhealthy service fails the deploy");
-    println!("{title}: {error}");
+    println!("{result:?}");
 
-    assert_eq!(title, "broken: waiting to be healthy");
-    assert!(error.starts_with("broken turned unhealthy"), "{error}");
-    assert!(error.contains("not listening yet"), "{error}");
+    assert_eq!(wait.title, "broken: waiting to be healthy");
+    match result.expect_err("an unhealthy service fails the deploy") {
+        OpsError::Unhealthy { service, reason, said } => {
+            assert_eq!((service.as_str(), reason.as_str()), ("broken", "turned unhealthy"));
+            assert_eq!(said.as_deref(), Some("(exit 1): not listening yet"));
+        }
+        error => panic!("{error}"),
+    }
 }
 
 #[tokio::test]

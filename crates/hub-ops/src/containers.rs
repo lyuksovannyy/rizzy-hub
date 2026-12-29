@@ -13,6 +13,7 @@ use crate::database::Engine;
 use crate::health::{State, Verdict, Wait};
 use crate::inventory::STOPPED_BY_SIGNAL;
 use crate::labels::{self, GROUP_LABEL, HELPER_LABEL, ICON_LABEL, NAME_LABEL, URL_LABEL};
+use crate::steady::Crashes;
 use crate::{OpsError, Result, Runtime, Target, is_valid_name, run_env};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -23,6 +24,8 @@ const HEALTH_POLL: Duration = Duration::from_secs(1);
 /// Rounds of removing helper containers before the hub gives up on them.
 const HELPER_ATTEMPTS: u32 = 4;
 const HELPER_PAUSE: Duration = Duration::from_millis(500);
+/// How long a container without a check has to run, for a caller that has no setting for it.
+const WATCH: Duration = Duration::from_secs(5);
 /// Inspects of a waited-on container that may fail in a row before the wait gives up.
 const INSPECT_ATTEMPTS: u32 = 5;
 
@@ -485,7 +488,7 @@ impl Containers {
     /// Runs one step of a deploy, stop or removal and returns what it printed.
     pub async fn step(&self, step: &Step) -> Result<String> {
         if let Some(wait) = &step.wait {
-            return self.wait(wait).await;
+            return self.wait(wait, WATCH).await;
         }
         let output = if step.env.is_empty() {
             let args: Vec<&str> = step.args.iter().map(String::as_str).collect();
@@ -602,13 +605,15 @@ impl Containers {
     }
 
     /// Polls a container until it is healthy or has finished, as `wait` asks, and fails as
-    /// soon as it can't get there.
-    async fn wait(&self, wait: &Wait) -> Result<String> {
+    /// soon as it can't get there. `needs` is how long one without a check has to run. Only looks, so
+    /// it can be dropped at any moment.
+    pub async fn wait(&self, wait: &Wait, needs: Duration) -> Result<String> {
         check_name(&wait.container)?;
         let started = tokio::time::Instant::now();
         let deadline = started + wait.limit;
         let mut last: Option<State> = None;
         let mut failures = 0;
+        let mut crashes = Crashes::default();
 
         loop {
             let left = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -620,12 +625,12 @@ impl Containers {
             match self.inspect_state(&wait.container, left.min(TIMEOUT)).await {
                 Ok(state) => {
                     failures = 0;
-                    match wait.until.verdict(&state) {
+                    match wait.judge(&state, &mut crashes, needs, tokio::time::Instant::now()) {
                         Verdict::Done => {
                             let waited = started.elapsed().as_secs();
                             return Ok(format!("{}: {} after {waited}s", wait.service, wait.until.done()));
                         }
-                        Verdict::Failed(reason) => return Err(wait.failed(&reason)),
+                        Verdict::Failed(reason) => return Err(wait.failed(&reason, &state)),
                         Verdict::Waiting => last = Some(state),
                     }
                 }
@@ -667,7 +672,7 @@ impl Containers {
             });
         }
 
-        State::parse(&String::from_utf8_lossy(&output.stdout)).map_err(|message| OpsError::Parse {
+        State::parse(&String::from_utf8_lossy(&output.stdout), self.runtime).map_err(|message| OpsError::Parse {
             program: format!("{} inspect", self.runtime.program()),
             message,
         })

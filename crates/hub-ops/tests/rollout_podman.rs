@@ -3,10 +3,11 @@
 //! Podman (Docker with `RIZZY_TEST_RUNTIME=docker`) and network access:
 //! `cargo test -p hub-ops --test rollout_podman -- --ignored`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use hub_ops::rollout::{Existing, Known, Placed, Placement, Rehearsal, Rollout, Trial, hold_steps, return_steps};
+use hub_ops::rollout::{Existing, Known, Placed, Placement, Rollout, hold_steps, return_steps};
+use hub_ops::steady::Started;
 use hub_ops::{Containers, Runtime, Stack, Standstill};
 
 mod common;
@@ -208,7 +209,14 @@ async fn the_old_container_comes_back_with_its_port_and_data_when_the_new_one_fa
     assert_eq!(held.restart, "no", "a reboot now starts neither");
     worked(run(&engine, &turns[0].start).await);
     let fallen = engine
-        .stay_up(&bad, &rollout.new_containers(&bad), Duration::from_secs(1))
+        .stay_up(
+            &bad,
+            &Started {
+                containers: rollout.new_containers(&bad),
+                ..Started::default()
+            },
+            Duration::from_secs(1),
+        )
         .await
         .unwrap()
         .expect("it exits at once");
@@ -368,118 +376,217 @@ async fn a_container_whose_image_and_settings_stay_is_recognised() {
     clear(&engine, name, &[]).await;
 }
 
+/// Why neighbours can reach a new version before it is proven: a container can't just get its alias
+/// once it is good.
 #[tokio::test]
 #[ignore]
-async fn a_trial_runs_where_nobody_asks_for_it() {
+async fn an_alias_cannot_be_added_later() {
     let engine = common::engine();
-    let name = "rizzy-probe-rollout-trial";
-    let of = |says: &str, end: &str| {
-        let page = page_of_variable(end);
-        stack(
-            &engine,
-            name,
-            &format!(
-                "services: {{web: {{image: ALPINE, command: {page}, environment: {{SAYS: {says}}}, ports: ['127.0.0.1:28132:80']}}, asker: {{image: ALPINE, command: sleep 600}}}}"
-            ),
-        )
-    };
+    let name = "rizzy-probe-ans-rollout-alias";
+    let stack = stack(&engine, name, "services: {web: {image: ALPINE, command: sleep 600}}");
     clear(&engine, name, &[]).await;
-    worked(deploy(&engine, &of("old", "")).await);
-    let asker = format!("{name}-asker");
-    let started = |trial: &Trial| BTreeMap::from([("web".to_owned(), trial.container.clone())]);
-    let watch = Duration::from_secs(1);
-
-    let good = of("new", "");
-    let old = standing(&engine, name).await;
-    let rollout = Rollout::plan(
-        &good,
-        &Known {
-            old: &old,
-            placed: &Placement::new(),
-            images: &BTreeMap::new(),
-            only: None,
-        },
-    );
-    assert!(
-        rollout
-            .changes
-            .iter()
-            .all(|change| change.rehearsal == Rehearsal::Wanted)
-    );
-    let trial = Trial::of(&good, "web").unwrap();
-    worked(run(&engine, std::slice::from_ref(&trial.start)).await);
-    assert_eq!(engine.stay_up(&good, &started(&trial), watch).await.unwrap(), None);
-    assert_eq!(answers(&engine, &asker, "web").await, ["old"]);
-    assert_eq!(answers(&engine, &asker, "try-web").await, ["new"]);
-    engine.discard(&trial.container).await.unwrap();
-
-    let done = of("new", "exit 0\n");
-    let trial = Trial::of(&done, "web").unwrap();
-    worked(run(&engine, std::slice::from_ref(&trial.start)).await);
-    let fallen = engine.stay_up(&done, &started(&trial), watch).await.unwrap();
-    assert!(
-        fallen
-            .unwrap()
-            .reason
-            .starts_with("ended by itself with code 0 on its trial")
-    );
-    engine.discard(&trial.container).await.unwrap();
-
-    let bad = of("new", "exit 4\n");
-    let trial = Trial::of(&bad, "web").unwrap();
-    worked(run(&engine, std::slice::from_ref(&trial.start)).await);
-    let begun = std::time::Instant::now();
-    let fallen = engine
-        .stay_up(&bad, &started(&trial), Duration::from_secs(5))
-        .await
-        .unwrap();
-    println!("{fallen:?} after {:?}", begun.elapsed());
-    assert!(fallen.unwrap().reason.starts_with("exited with code 4"));
-    assert!(begun.elapsed() < Duration::from_secs(40), "it ends with the last try");
-    engine.discard(&trial.container).await.unwrap();
-    engine.discard(&trial.container).await.unwrap();
-    assert_eq!(answers(&engine, &asker, "web").await, ["old"]);
-
-    clear(&engine, name, &[]).await;
-}
-
-/// A neighbour that changes too keeps a trial back until its turn, and still nobody meets a broken
-/// /// version. (A container can't just get its alias once it is good: no engine adds one to a
-/// container that is on the network already.)
-#[tokio::test]
-#[ignore]
-async fn a_broken_version_answers_no_neighbour() {
-    let engine = common::engine();
-    let name = "rizzy-probe-rollout-turn";
-    let of = |says: &str, end: &str, db: u8| {
-        let page = page_of_variable(end);
-        stack(
-            &engine,
-            name,
-            &format!(
-                "services: {{db: {{image: ALPINE, command: sleep 60{db}, volumes: ['data:/d']}}, web: {{image: ALPINE, command: {page}, environment: {{SAYS: {says}}}, depends_on: [db]}}}}\nvolumes: {{data: {{}}}}"
-            ),
-        )
-    };
-    let volume = format!("{name}_data");
-    clear(&engine, name, &[&volume]).await;
-    worked(deploy(&engine, &of("old", "", 0)).await);
-
-    let bad = of("new", "exit 4\n", 1);
-    let old = standing(&engine, name).await;
-    let (rollout, made) = create(&engine, &bad, &old).await;
-    let turns = rollout.turns(&bad, &old, &made, true);
-    worked(run(&engine, &[turns[0].hold.clone(), turns[0].start.clone()].concat()).await);
-    let trial = turns[1].trial.as_ref().expect("its neighbours are there now");
-    worked(run(&engine, std::slice::from_ref(&trial.start)).await);
-    assert_eq!(answers(&engine, &format!("next.{name}-db"), "web").await, ["old"]);
-    let started = BTreeMap::from([("web".to_owned(), trial.container.clone())]);
-    let fallen = engine.stay_up(&bad, &started, Duration::from_secs(1)).await.unwrap();
-    assert!(fallen.is_some());
+    worked(deploy(&engine, &stack).await);
 
     let alias = ["network", "connect", "--alias", "other", name, &format!("{name}-web")];
     assert!(run(&engine, &[command(&alias)]).await.is_err());
 
+    clear(&engine, name, &[]).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_healthy_version_beside_the_old_one_takes_over() {
+    let engine = common::engine();
+    let name = "rizzy-probe-ans-rollout-healthy";
+    let of = |says: &str| {
+        let page = page_of_variable("");
+        stack(
+            &engine,
+            name,
+            &format!(
+                "services: {{web: {{image: ALPINE, command: {page}, environment: {{SAYS: {says}}}, healthcheck: {{test: 'wget -qO- http://127.0.0.1/', interval: 1s, timeout: 2s}}}}, asker: {{image: ALPINE, command: sleep 600}}}}"
+            ),
+        )
+    };
+    clear(&engine, name, &[]).await;
+    worked(deploy(&engine, &of("old")).await);
+    let asker = format!("{name}-asker");
+    assert_eq!(answers(&engine, &asker, "web").await, ["old"]);
+
+    let new = of("new");
+    let old = standing(&engine, name).await;
+    let only = BTreeSet::from(["web".to_owned()]);
+    let known = Known {
+        old: &old,
+        placed: &Placement::new(),
+        images: &BTreeMap::new(),
+        only: Some(&only),
+    };
+    let rollout = Rollout::plan(&new, &known);
+    worked(run(&engine, &[rollout.create_step(&new, "web", true).unwrap()]).await);
+    let made = vec![one(&engine, &format!("next.{name}-web")).await];
+    let turn = rollout.turns(&new, &old, &made, true).remove(0);
+    assert!(turn.hold.is_empty() && turn.settled);
+    let done = worked(run(&engine, &turn.start).await);
+    assert!(done.last().unwrap().1.starts_with("web: healthy after"), "{done:?}");
+    let both = answers(&engine, &asker, "web").await;
+    println!("while both run: {both:?}");
+    assert!(
+        both.iter().all(|answer| ["new", "old"].contains(&answer.as_str())),
+        "{both:?}"
+    );
+    let web = format!("{name}-web");
+    assert!(engine.take_over(&web, &made[0].id).await.unwrap());
+    assert_eq!(answers(&engine, &asker, "web").await, ["new"]);
+
+    clear(&engine, name, &[]).await;
+}
+
+/// Podman keeps the check of an image only in Docker's format, which `build` is told to use.
+#[tokio::test]
+#[ignore]
+async fn an_images_own_check_is_seen_where_the_engine_runs_it() {
+    let engine = common::engine();
+    let is_podman = engine.runtime() == Runtime::Podman;
+    let name = "rizzy-probe-ans-rollout-image";
+    let folder = std::env::temp_dir().join(format!("{name}-{}", hub_ops::hex(4)));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("Dockerfile"),
+        format!("FROM {ALPINE}\nHEALTHCHECK --interval=1s --timeout=2s --start-period=3s --retries=4 CMD true\nCMD [\"sleep\", \"600\"]\n"),
+    )
+    .unwrap();
+    let context = folder.to_str().unwrap();
+    let formats: &[&str] = if is_podman { &["docker", "oci"] } else { &["docker"] };
+    for format in formats {
+        let image = format!("localhost/{name}:{format}");
+        let mut build = vec!["build", "--tag", &image];
+        if is_podman {
+            build.extend(["--format", format]);
+        }
+        build.push(context);
+        worked(run(&engine, &[command(&build)]).await);
+        let stack = stack(&engine, name, &format!("services: {{web: {{image: '{image}'}}}}"));
+        clear(&engine, name, &[]).await;
+        let setup = stack
+            .prepare_steps()
+            .into_iter()
+            .filter(|step| !step.title.starts_with("Pull"));
+        worked(run(&engine, &setup.collect::<Vec<_>>()).await);
+        let (rollout, made) = create(&engine, &stack, &[]).await;
+
+        let checked = rollout.checked(&stack, &made);
+        let started = Started {
+            containers: rollout.new_containers(&stack),
+            checked: checked.clone(),
+            ..Started::default()
+        };
+        if *format == "docker" {
+            let seconds = |seconds| Some(Duration::from_secs(seconds));
+            let timing = made[0].check.expect("the image's");
+            assert_eq!((timing.interval, timing.timeout), (seconds(1), seconds(2)));
+            assert_eq!((timing.start_period, timing.retries), (seconds(3), Some(4)));
+            assert!(started.watched(&stack).is_empty());
+            let turn = rollout.turns(&stack, &[], &made, true).remove(0);
+            let done = worked(run(&engine, &turn.start).await);
+            assert!(done.last().unwrap().1.starts_with("web: healthy after"), "{done:?}");
+        } else {
+            assert_eq!(made[0].check, None);
+            assert_eq!(started.watched(&stack).len(), 1, "so it is watched");
+        }
+        clear(&engine, name, &[]).await;
+        worked(run(&engine, &[command(&["rmi", &image])]).await);
+    }
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// How long a wait took, and how it ended.
+async fn waited(engine: &Containers, stack: &Stack) -> (Duration, hub_ops::Result<String>) {
+    worked(run(engine, &stack.prepare_steps()).await);
+    let (rollout, made) = create(engine, stack, &[]).await;
+    let turn = rollout.turns(stack, &[], &made, true).remove(0);
+    let (wait, start) = turn.start.split_last().unwrap();
+    worked(run(engine, start).await);
+    let begun = std::time::Instant::now();
+    let ended = engine.wait(wait.wait.as_ref().unwrap(), Duration::from_secs(5)).await;
+
+    (begun.elapsed(), ended)
+}
+
+#[tokio::test]
+#[ignore]
+async fn an_app_that_exits_until_its_database_answers_is_waited_for() {
+    let engine = common::engine();
+    let name = "rizzy-probe-ans-rollout-patience";
+    let volume = format!("{name}_data");
+    let of = |script: &str| {
+        let yaml = format!(
+            "services: {{web: {{image: ALPINE, command: {}, volumes: ['data:/d'], healthcheck: {{test: 'test -f /tmp/ready', interval: 1s, timeout: 2s, retries: 30}}}}}}\nvolumes: {{data: {{}}}}",
+            shell(script)
+        );
+        stack(&engine, name, &yaml)
+    };
+
+    // It asks for something that comes after 5 s, counted from its first start.
+    clear(&engine, name, &[&volume]).await;
+    let app = of(
+        "[ -f /d/first ] || date +%s > /d/first\n[ $(( $(date +%s) - $(cat /d/first) )) -ge 5 ] || exit 2\ntouch /tmp/ready\nsleep 600",
+    );
+    let (took, ended) = waited(&engine, &app).await;
+    let restarts = one(&engine, &format!("next.{name}-web")).await.restarts;
+    println!("{ended:?} after {took:?} and {restarts} restarts");
+    ended.unwrap();
+    assert!(restarts >= 5);
+
+    // This one never gets anywhere, and is up nearly all the time.
+    clear(&engine, name, &[&volume]).await;
+    let (took, ended) = waited(&engine, &of("sleep 2\nexit 3")).await;
+    println!("{ended:?} after {took:?}");
+    let error = ended.unwrap_err().to_string();
+    assert!(error.contains("was started again"), "{error}");
+    // Docker pauses longer before each start, so its fifth takes a while.
+    let limit = if engine.runtime() == Runtime::Docker { 45 } else { 30 };
+    assert!(
+        took >= Duration::from_secs(14) && took < Duration::from_secs(limit),
+        "{took:?}"
+    );
+
+    clear(&engine, name, &[&volume]).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_container_that_ends_once_falls_beside_nothing_new() {
+    let engine = common::engine();
+    let name = "rizzy-probe-ans-rollout-once";
+    let volume = format!("{name}_data");
+    let script = shell("[ -f /d/set-up ] || { touch /d/set-up; exit 0; }\nsleep 600");
+    let yaml = format!(
+        "services: {{web: {{image: ALPINE, command: {script}, volumes: ['data:/d'], restart: unless-stopped}}}}\nvolumes: {{data: {{}}}}"
+    );
+    let stack = stack(&engine, name, &yaml);
+    for is_first in [false, true] {
+        clear(&engine, name, &[&volume]).await;
+        worked(run(&engine, &stack.prepare_steps()).await);
+        let (rollout, made) = create(&engine, &stack, &[]).await;
+        let turn = rollout.turns(&stack, &[], &made, true).remove(0);
+        worked(run(&engine, &turn.start).await);
+        let replaced = (!is_first).then(|| "web".to_owned());
+        let started = Started {
+            containers: rollout.new_containers(&stack),
+            replaced: replaced.into_iter().collect(),
+            settled: true,
+            ..Started::default()
+        };
+
+        let fallen = engine.stay_up(&stack, &started, Duration::from_secs(5)).await.unwrap();
+
+        println!("{fallen:?}");
+        match is_first {
+            true => assert_eq!(fallen, None),
+            false => assert!(fallen.expect("it exited").at_first_exit),
+        }
+    }
     clear(&engine, name, &[&volume]).await;
 }
 

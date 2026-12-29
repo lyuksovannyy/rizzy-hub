@@ -103,15 +103,16 @@ pub async fn replace(engine: &Containers, stack: &Stack) -> Done {
     let old = standing(engine, &stack.name).await;
     let (rollout, new) = create(engine, stack, &old).await;
     let mut done = Vec::new();
+    let checked = rollout.checked(stack, &new);
+    let mut unproven = BTreeSet::new();
     for turn in rollout.turns(stack, &old, &new, true) {
-        done.extend(run(engine, &turn.waits).await?);
-        if let Some(trial) = turn.trial {
-            done.extend(run(engine, &[vec![trial.start], Vec::from_iter(trial.check)].concat()).await?);
-            engine.discard(&trial.container).await.unwrap();
+        if !turn.settled && checked.contains(&turn.service) {
+            unproven.insert(turn.service.clone());
         }
+        done.extend(run(engine, &turn.waits).await?);
         done.extend(run(engine, &[turn.hold, turn.start].concat()).await?);
     }
-    done.extend(run(engine, &rollout.last_waits(stack)).await?);
+    done.extend(run(engine, &rollout.last_waits(stack, &new, &unproven)).await?);
     for change in &rollout.changes {
         let next = rollout.container_of(stack, &change.service);
         let id = &new.iter().find(|container| container.name == next).unwrap().id;

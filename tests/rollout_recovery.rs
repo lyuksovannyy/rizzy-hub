@@ -188,6 +188,50 @@ async fn a_deploy_cut_off_before_its_commit_is_undone(app: Application) -> larav
     Ok(())
 }
 
+/// The longest moment of a deploy: the new container is started and not healthy yet.
+#[laravel::test(app = crate::hub)]
+async fn a_deploy_cut_off_in_a_health_wait_is_undone(app: Application) -> laravel::Result<()> {
+    let check = "    healthcheck: {test: [CMD, 'true']}\n";
+    let beside = format!("  web:\n    image: APP-web:latest\n{check}");
+    let instead = format!("{beside}    volumes: ['data:/d']\nvolumes: {{data: {{}}}}\n");
+    for (compose, serves) in [(&beside, true), (&instead, false)] {
+        let wiki = Wiki::new(&app).await?;
+        wiki.image("web");
+        wiki.save_compose("one", compose).await?;
+        assert_eq!(wiki.deploy().await?.status, "succeeded");
+        let old = standing(&wiki);
+        let slow = wiki.image("web");
+        wiki.put("slow", &slow);
+        let started = deploys::start(&wiki.service().await?, Action::Deploy, wiki.hub()).await?;
+        wiki.until_said(started.id, "▸ web: waiting to be healthy").await?;
+
+        abandoned_by_its_hub(started.id).await?;
+        // Its runner has to see that by itself, though what it waits for never comes.
+        let asked = || wiki.calls().iter().filter(|call| call.contains("inspect")).count();
+        until(async || {
+            let before = asked();
+            laravel::task::sleep(std::time::Duration::from_millis(1500)).await;
+            Ok(asked() == before)
+        })
+        .await?;
+        let cut = Deployment::find_or_fail(started.id).await?;
+        assert_eq!(cut.status, "running");
+        assert_eq!(phase(&cut), Phase::Switch);
+        assert_eq!(wiki.runs("web").is_some(), serves);
+        assert_eq!(wiki.runs("next.web"), Some(slow), "it touched nothing more");
+
+        let ended = tended(&app, &wiki, cut.id).await?;
+
+        assert_eq!(ended.status, "failed", "{}", log(&ended));
+        assert!(log(&ended).contains("The hub restarted before this finished."));
+        assert_eq!(standing(&wiki), old, "{}", log(&ended));
+        assert_eq!(wiki.containers(), ["web"]);
+        assert_eq!(wiki.service().await?.status, "running");
+    }
+
+    Ok(())
+}
+
 /// Podman keeps a container as "stopping", with its process at work, when the `stop` is killed.
 fn never_stopped(wiki: &Wiki, service: &str) {
     std::fs::write(wiki.path(service).join("state"), "stopping\n").unwrap();
@@ -332,6 +376,36 @@ async fn a_commit_never_ends_with_a_new_container_that_is_down(app: Application)
         }
     }
 
+    // One that runs and is unwell is no better.
+    let checked = SERVICES.replace("ports:", "healthcheck: {test: x}\n    ports:");
+    let without_port = checked.replace("    ports: ['8080:80']\n", "");
+    for (compose, said) in [
+        (&checked, "The old web runs again. Deploy it again."),
+        (&without_port, "The old web still runs. Deploy it again."),
+    ] {
+        let wiki = Wiki::new(&app).await?;
+        wiki.image("web");
+        wiki.save_compose("one", compose).await?;
+        assert_eq!(wiki.deploy().await?.status, "succeeded");
+        let old = standing(&wiki);
+        let web = wiki.image("web");
+        let cut = cut_off(&wiki, None, "rm --force --volumes APP-web", Command::NeverHappens).await?;
+        assert_eq!(phase(&cut), Phase::Commit);
+        wiki.put("sick", &web);
+
+        let ended = tended(&app, &wiki, cut.id).await?;
+
+        assert_eq!(ended.status, "failed", "{}", log(&ended));
+        assert!(
+            log(&ended).contains("✗ web turned unhealthy after it was proven."),
+            "{}",
+            log(&ended)
+        );
+        assert!(log(&ended).trim_end().ends_with(said), "{}", log(&ended));
+        assert_eq!(standing(&wiki), old);
+        assert_eq!(wiki.containers(), ["db", "web"]);
+    }
+
     // On a first deploy there is nothing to go back to, and still it is no success.
     let wiki = Wiki::new(&app).await?;
     let web = wiki.image("web");
@@ -405,7 +479,7 @@ async fn a_commit_never_ends_with_a_server_that_ended_well(app: Application) -> 
 
     assert_eq!(ended.status, "failed", "{}", log(&ended));
     assert!(
-        log(&ended).contains("ended by itself with code 0, but it publishes a port"),
+        log(&ended).contains("ended by itself, and it publishes a port, so it should keep running."),
         "{}",
         log(&ended)
     );
@@ -768,6 +842,37 @@ async fn a_deploy_after_a_restore_that_is_cut_off_has_failed(app: Application) -
     assert_eq!(ended.status, "failed");
     assert!(log(&ended).contains("None of its containers runs"), "{}", log(&ended));
     assert_eq!(wiki.service().await?.status, "failed", "nobody stopped it");
+
+    Ok(())
+}
+
+/// Older hubs tried a new version out beside the old one before they switched.
+#[laravel::test(app = crate::hub)]
+async fn a_trial_of_an_older_hub_is_cleared_away(app: Application) -> laravel::Result<()> {
+    let wiki = installed(&app).await?;
+    let old = standing(&wiki);
+    wiki.image("web");
+    let cut = cut_off(&wiki, None, "create --name next.APP-web", Command::StillHappens).await?;
+    assert_eq!(phase(&cut), Phase::Prepare);
+    std::fs::create_dir(wiki.path("try.web"))?;
+    for file in std::fs::read_dir(wiki.path("next.web"))? {
+        let file = file?;
+        std::fs::copy(file.path(), wiki.path("try.web").join(file.file_name()))?;
+    }
+    std::fs::write(wiki.path("try.web").join("id"), format!("{}\n", hub_ops::hex(32)))?;
+    std::fs::write(wiki.path("try.web").join("state"), "running\n")?;
+    assert_eq!(wiki.containers(), ["db", "next.web", "try.web", "web"]);
+
+    let ended = tended(&app, &wiki, cut.id).await?;
+
+    assert_eq!(ended.status, "failed", "{}", log(&ended));
+    assert!(
+        log(&ended).trim_end().ends_with("what ran before still runs."),
+        "{}",
+        log(&ended)
+    );
+    assert_eq!(wiki.containers(), ["db", "web"]);
+    assert_eq!(standing(&wiki), old);
 
     Ok(())
 }

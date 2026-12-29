@@ -1,8 +1,9 @@
 #!/bin/sh
 # Stands in for podman in tests (src/testing.rs). It notes every command in `calls` beside itself and
 # keeps containers as folders under `containers`, so a deploy finds what it made. A container is
-# made of files: id, image, reference, state, restart, stack, service, ports, mounts, starts, and where
-# a test wrote them, created (a moment) and labels (more of them, as JSON after a comma).
+# made of files: id, image, reference, state, restart, stack, service, ports, mounts, starts, check
+# (`file` or `image`, whoever brought its health check, or `off`, or nothing), and where a test wrote
+# them, created (a moment) and labels (more of them, as JSON after a comma).
 # An image has the digest `sha256:<its ID>` and no tag, unless `images/<ID>/` has a file digests, tags
 # (JSON lists) or created. Such a folder also lists an image that was never pulled or run. A volume is a file
 # `volumes/<name>` with the stack, the moment it is from and more labels. A helper container on a volume is a file
@@ -16,7 +17,10 @@
 #   ends     image IDs whose containers exit with code 0 as soon as they start
 #   loops    image IDs whose containers fail and run again between any two looks at the list
 #   restless image IDs whose containers go on running after a stop
-#   sick     image IDs whose containers run and turn unhealthy
+#   checks   image IDs with a health check of their own
+#   sick     image IDs whose containers run and turn unhealthy, where they have a check
+#   slow     image IDs whose check has not answered yet
+#   prints   what a check that fails prints
 #   image-<service>  the ID the image of that service leads to (in a stack's folder). `image inspect`
 #            answers with it only after a pull or a build, which note it as here-<service>
 #   no-dns   there when the networks have no DNS
@@ -106,11 +110,13 @@ start_container() {
     echo running >"$1/state"
 }
 make_container() {
-    name= restart=no stack= service= ports= mounts= image=
+    name= restart=no stack= service= ports= mounts= image= check=
     shift
     while [ $# -gt 0 ]; do
         case "$1" in
-            --detach | --replace | --rm | --interactive | --no-healthcheck) shift; continue ;;
+            --detach | --replace | --rm | --interactive) shift; continue ;;
+            --no-healthcheck) check=off; shift; continue ;;
+            --health-cmd) check=file ;;
             --name) name=$2 ;;
             --restart) restart=$2 ;;
             --label)
@@ -141,6 +147,8 @@ make_container() {
     echo "$service" >"$made/service"
     echo "$ports" >"$made/ports"
     echo "$mounts" >"$made/mounts"
+    [ -n "$check" ] || ! listed_in checks "$(cat "$made/image")" || check=image
+    echo "$check" >"$made/check"
     cat "$made/id"
 }
 # The labels of the container in this folder. One that belongs to nobody has none of the hub's.
@@ -156,8 +164,20 @@ describe() {
     state=$(cat "$box/state")
     running=false
     [ "$state" = running ] && running=true
-    health=healthy
-    listed_in sick "$image" && health=unhealthy
+    # Podman says nothing of a health that nobody checks.
+    check= health=
+    case "$(cat "$box/check" 2>/dev/null)" in
+        off) check='"Healthcheck":{"Test":["NONE"]},' ;;
+        file | image)
+            check='"Healthcheck":{"Test":["CMD-SHELL","true"],"Interval":1000000000,"Timeout":1000000000},'
+            health='"Status":"healthy"'
+            listed_in slow "$image" && health='"Status":"starting"'
+            if listed_in sick "$image"; then
+                printed=
+                for dir in $dirs; do printed=$printed$(cat "$dir/prints" 2>/dev/null); done
+                health="\"Status\":\"unhealthy\",\"Log\":[{\"ExitCode\":1,\"Output\":\"$printed\"}]"
+            fi ;;
+    esac
     bindings= comma=
     for port in $(cat "$box/ports"); do
         case "$port" in *:*:*) address=${port%%:*}; port=${port#*:} ;; *) address= ;; esac
@@ -178,13 +198,15 @@ describe() {
         comma=,
     done
     created=$(cat "$box/created" 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ)
+    # The same as `ps` says.
     restarts=0
+    [ "$state" = exited ] && restarts=8
     listed_in loops "$image" && restarts=40
     # A crash loop is not over: the engine would start it again.
-    printf '{"RestartCount":%s,"Id":"%s","Name":"%s","Created":"%s","Image":"%s","State":{"Status":"%s","Running":%s,"ExitCode":%s,"StoppedByUser":%s,"Health":{"Status":"%s"}},"HostConfig":{"RestartPolicy":{"Name":"%s"},"PortBindings":{%s}},"Mounts":[%s],"Config":{"Image":"%s","Labels":%s}}' \
+    printf '{"RestartCount":%s,"Id":"%s","Name":"%s","Created":"%s","Image":"%s","State":{"Status":"%s","Running":%s,"ExitCode":%s,"StoppedByUser":%s,"Health":{%s}},"HostConfig":{"RestartPolicy":{"Name":"%s"},"PortBindings":{%s}},"Mounts":[%s],"Config":{%s"Image":"%s","Labels":%s}}' \
         "$restarts" "$(cat "$box/id")" "$name" "$created" "$image" "$state" "$running" \
         "$([ "$state" = exited ] && echo 2 || echo 0)" "$(case "$state" in stop*) echo true ;; *) echo false ;; esac)" "$health" \
-        "$(cat "$box/restart")" "$bindings" "$mounts" "$(cat "$box/reference" 2>/dev/null)" \
+        "$(cat "$box/restart")" "$bindings" "$mounts" "$check" "$(cat "$box/reference" 2>/dev/null)" \
         "$(labels_of "$box")"
 }
 is_gone() {

@@ -100,6 +100,12 @@ impl Runtime {
         self == Self::Podman
     }
 
+    /// Whether health checks are started by the user's systemd session, which can be missing. Such an
+    /// engine runs the first one right at the start, whatever the interval.
+    pub(crate) fn checks_from_the_session(self) -> bool {
+        self == Self::Podman
+    }
+
     /// Whether `volume export` and `volume import` are there.
     pub(crate) fn exports_volumes(self) -> bool {
         self == Self::Podman

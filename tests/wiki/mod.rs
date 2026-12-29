@@ -267,6 +267,15 @@ impl Wiki {
         std::fs::remove_file(self.dir.join(file)).unwrap();
     }
 
+    /// Waits until the log of a deploy that goes on has this line.
+    pub async fn until_said(&self, id: u64, part: &str) -> laravel::Result<()> {
+        until(async || {
+            let deployment = Deployment::find_or_fail(id).await?;
+            Ok(deployment.log.is_some_and(|log| log.contains(part)))
+        })
+        .await
+    }
+
     pub async fn until_called(&self, part: &str) -> laravel::Result<()> {
         until(async || Ok(self.calls().iter().any(|call| call.contains(part)))).await
     }
