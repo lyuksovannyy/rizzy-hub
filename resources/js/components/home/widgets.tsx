@@ -1,6 +1,6 @@
 import { Link, router, useForm, usePage } from '@inertiajs/react';
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { ReactNode } from 'react';
+import type { ReactNode, Ref } from 'react';
 
 import Badge from '@/components/ui/Badge';
 import type { Tone } from '@/components/ui/Badge';
@@ -146,15 +146,18 @@ function HoverButton({
     icon,
     pressed,
     onClick,
+    ref,
 }: {
     label: string;
     icon: IconName;
     /** For one that switches something on; it stays in view while that is on. */
     pressed?: boolean;
     onClick: (button: HTMLElement) => void;
+    ref?: Ref<HTMLButtonElement>;
 }) {
     return (
         <button
+            ref={ref}
             type="button"
             aria-label={label}
             aria-pressed={pressed}
@@ -642,10 +645,32 @@ export function BookmarksWidget({
             </span>
         );
 
+    const pencil = useRef<HTMLButtonElement>(null);
+    const isBusy = menu !== null || dialog !== null || renaming !== null;
+    useEffect(() => {
+        if (!isEditing || isBusy) return;
+        const leave = (event: KeyboardEvent) => {
+            // In a field or a layer over the page Escape belongs to that.
+            const elsewhere = 'input, textarea, [role="dialog"], [role="alertdialog"], [role="menu"]';
+            if (event.key !== 'Escape' || (event.target as Element).closest(elsewhere)) return;
+            setIsChanging(false);
+            pencil.current?.focus();
+        };
+        // Before a menu or a dialog closes on it.
+        window.addEventListener('keydown', leave, true);
+        return () => window.removeEventListener('keydown', leave, true);
+    }, [isEditing, isBusy]);
+    const hint = (className: string) => (
+        <p role="status" className={cn('text-xs text-fg-muted empty:hidden', className)}>
+            {isEditing && `Press a bookmark ${separators ? '' : 'or a group '}to change it.`}
+        </p>
+    );
+
     const add = editable && (
         <>
             {shown.length > 0 && (
                 <HoverButton
+                    ref={pencil}
                     label="Edit bookmarks"
                     icon="rename"
                     pressed={isEditing}
@@ -679,7 +704,7 @@ export function BookmarksWidget({
 
     if (minimal) {
         return (
-            <nav aria-label="Bookmarks" className="group/card flex h-full min-h-9 items-center gap-0.5 px-1">
+            <nav aria-label="Bookmarks" className="group/card relative flex h-full min-h-9 items-center gap-0.5 px-1">
                 <div className="flex h-full min-w-0 flex-1 flex-wrap content-center-safe items-center gap-0.5 overflow-y-auto">
                     {groups.length === 0 && <span className="px-2 text-sm text-fg-muted">No bookmarks yet.</span>}
                     {groups.map(([category, items], index) => (
@@ -714,6 +739,10 @@ export function BookmarksWidget({
                         </div>
                     ))}
                 </div>
+                {/* Under the bar, where it takes no room from the bookmarks. */}
+                {hint(
+                    'popover pointer-events-none absolute top-full right-0 z-10 mt-1 rounded-full px-3 py-1 max-md:top-auto max-md:bottom-full max-md:mb-1',
+                )}
                 {/* Outside the part that wraps and scrolls, so what was switched on can be switched off. */}
                 {add && <span className="flex shrink-0 gap-0.5 max-md:self-start">{add}</span>}
                 {extras}
@@ -724,6 +753,7 @@ export function BookmarksWidget({
     return (
         <section className="group/card flex h-full min-h-0 flex-col">
             <WidgetHeading title="Bookmarks">{add}</WidgetHeading>
+            {hint('pb-1')}
             <div className="min-h-0 flex-1 overflow-y-auto scroll-tail">
                 {groups.length === 0 && (
                     <p className="px-1 py-2 text-sm text-fg-muted">
@@ -1300,16 +1330,17 @@ export function DeploysWidget({ overview }: { overview: Overview }) {
     return (
         <StatCard caption="Deploys / 7d">
             <div className="flex items-end justify-between gap-3">
-                <div className={big}>{last}</div>
+                <div className={cn(big, 'shrink-0')}>{last}</div>
                 <div
                     role="img"
                     aria-label={`Deploys per day, last 14 days: ${days.join(', ')}`}
-                    className="flex h-7.5 items-end gap-0.75"
+                    // Narrower where there is less room: the newest days stand last and must not be cut off.
+                    className="flex h-7.5 max-w-27.5 min-w-0 flex-1 items-end gap-[2.75%]"
                 >
                     {days.map((count, index) => (
                         <span
                             key={index}
-                            className={cn('w-1.25 rounded-xs', count > 0 ? 'bg-fg' : 'bg-surface-2')}
+                            className={cn('min-w-0 flex-1 rounded-xs', count > 0 ? 'bg-fg' : 'bg-surface-2')}
                             style={{ height: `${4 + (count / peak) * 26}px` }}
                         />
                     ))}
@@ -1444,7 +1475,7 @@ export function DeploymentsWidget({ deployments }: { deployments: RecentDeployme
     const titled = useContext(TitleShown);
     const locked = !useUnlocked();
     return (
-        <section className="flex h-full min-h-0 flex-col">
+        <section className="@container flex h-full min-h-0 flex-col">
             <WidgetHeading title="Recent deployments" />
             {deployments.length === 0 ? (
                 <p className="text-sm text-fg-muted">Nothing deployed yet.</p>
@@ -1464,7 +1495,7 @@ export function DeploymentsWidget({ deployments }: { deployments: RecentDeployme
                                 <th scope="col" className="border-t border-line px-4 py-2 font-medium">
                                     Status
                                 </th>
-                                <th scope="col" className="border-t border-line px-4 py-2 font-medium">
+                                <th scope="col" className="border-t border-line px-4 py-2 font-medium @max-md:hidden">
                                     Deployed
                                 </th>
                             </tr>
@@ -1488,8 +1519,13 @@ export function DeploymentsWidget({ deployments }: { deployments: RecentDeployme
                                     </td>
                                     <td className="border-t border-line px-4 py-2.5 whitespace-nowrap">
                                         <Status value={deployment.status} kind="job" />
+                                        {/* Beside it the date would leave the names a few letters. */}
+                                        <Time
+                                            value={deployment.created_at}
+                                            className="block text-xs text-fg-muted @md:hidden"
+                                        />
                                     </td>
-                                    <td className="border-t border-line px-4 py-2.5 whitespace-nowrap text-fg-muted">
+                                    <td className="border-t border-line px-4 py-2.5 whitespace-nowrap text-fg-muted @max-md:hidden">
                                         <Time value={deployment.created_at} />
                                     </td>
                                 </tr>
