@@ -9,6 +9,7 @@ import { isRetyped, runSteps, stepsOf } from '@/components/services/compose/bloc
 import { unsetIn } from '@/components/services/compose/ComposeText';
 import {
     changedDetails,
+    CheckExample,
     isAnotherMajor,
     isVersionMissing,
     logoOf,
@@ -29,6 +30,7 @@ const block: ComposeBlock = {
     ports: [],
     volumes: [],
     check: 'in_file',
+    check_example: null,
     text: 'web:\n  image: nginx:1.27\n',
     version_reason: null,
     update_reason: null,
@@ -175,4 +177,14 @@ test('a card says what a deploy can tell without a health check, and nothing whe
         'Its healthcheck names no test, so the hub ignores it. Unless its image has one, a deploy can only tell that it starts.',
     );
     expect(said('off')).toBe('Health check switched off. A deploy can only tell that it starts.');
+});
+
+test('an example of a health check keeps its indent and asks to take the old one out first', () => {
+    const example = '  healthcheck:\n    interval: 10s';
+    const shown = (replaces: boolean) =>
+        renderToStaticMarkup(createElement(CheckExample, { example, replaces, onClose: () => {} }));
+
+    expect(shown(false)).toContain(example);
+    expect(shown(false)).toContain('paste it at the end of the text below.</p>');
+    expect(shown(true)).toContain('the text below. Remove the healthcheck that is there first.</p>');
 });

@@ -73,6 +73,11 @@ async fn details_change_labels_and_version_and_store_nothing(app: Application) -
     assert_eq!(web["display"], json!({ "name": "Front page", "icon": "brand:nginx" }));
     assert_eq!((&web["version"], &web["update"]), (&json!("1.28.1"), &json!("patch")));
     assert_eq!(web["check"], "missing");
+    let example = web["check_example"].as_str().expect("an example");
+    assert!(
+        example.starts_with("  healthcheck:\n") && example.contains("http://127.0.0.1:80/"),
+        "{example}"
+    );
     assert_eq!(answer["blocks"][1]["version"], "3");
     assert_eq!(
         answer["blocks"][1]["version_reason"],

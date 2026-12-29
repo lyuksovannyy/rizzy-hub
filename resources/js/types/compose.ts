@@ -19,6 +19,8 @@ export interface ComposeBlock {
     volumes: ComposeBlockVolume[];
     /** What the file says about a health check. */
     check: BlockCheck;
+    /** A check to start from, indented for `text`. Only where one can be added. */
+    check_example: string | null;
     /** Its piece of the file, from its name on. Empty when `reason` is set. */
     text: string;
     /** Why its version can't be changed. */

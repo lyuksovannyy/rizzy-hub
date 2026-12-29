@@ -2,7 +2,16 @@ import Icon from '@/components/ui/Icon';
 import { useCopy } from '@/lib/clipboard';
 
 /** A command or key to paste elsewhere, with a copy button. */
-export default function CopyBlock({ text, className = '' }: { text: string; className?: string }) {
+export default function CopyBlock({
+    text,
+    exact,
+    className = '',
+}: {
+    text: string;
+    /** Copies the space around it too, where an indent means something. */
+    exact?: boolean;
+    className?: string;
+}) {
     const [copied, copy] = useCopy();
 
     return (
@@ -12,7 +21,7 @@ export default function CopyBlock({ text, className = '' }: { text: string; clas
             </pre>
             <button
                 type="button"
-                onClick={() => copy(text.trim())}
+                onClick={() => copy(exact ? text : text.trim())}
                 aria-label={copied ? 'Copied' : 'Copy'}
                 title={copied ? 'Copied' : 'Copy'}
                 className="tap absolute top-1.5 right-1.5 justify-center p-2 text-fg-muted hover:bg-surface-2 hover:text-fg"

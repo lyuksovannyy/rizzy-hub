@@ -36,6 +36,9 @@ pub struct ComposeBlock {
     pub volumes: Vec<BlockVolume>,
     /// What the file says about a health check.
     pub check: BlockCheck,
+    /// A check to start from, indented for the end of `text`. None when it has one, needs none, or
+    /// is a database, which "Add database" gives the right one.
+    pub check_example: Option<String>,
     /// Its piece of the file, from its name on. Empty when `reason` says why it has none.
     pub text: String,
     /// Why its version can't be changed here.
@@ -423,16 +426,31 @@ pub fn blocks(text: &str, env: &BTreeMap<String, String>) -> Vec<ComposeBlock> {
                     read_only: mount.read_only,
                 })
                 .collect();
+            let check = match jobs.contains(&service) {
+                true => BlockCheck::NotNeeded,
+                false => check_of(body, env),
+            };
+            let engine = image.as_deref().and_then(Engine::detect).map(Engine::key);
+            let ports: Vec<String> = body
+                .get("ports")
+                .and_then(Value::as_sequence)
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| shown_port(entry, &filled))
+                .collect();
+            let check_example = match check {
+                BlockCheck::InFile | BlockCheck::NotNeeded => None,
+                _ if engine.is_some() => None,
+                _ => place.as_ref().ok().map(|place| example_check(place.step(), &ports)),
+            };
             let (text, reason) = match place {
                 Ok(place) => (file.block(&place), None),
                 Err(reason) => (String::new(), Some(reason)),
             };
 
             ComposeBlock {
-                check: match jobs.contains(&service) {
-                    true => BlockCheck::NotNeeded,
-                    false => check_of(body, env),
-                },
+                check,
+                check_example,
                 version: image.as_deref().and_then(version_of),
                 version_reason: match (&written, built) {
                     (_, true) => Some(BUILT.into()),
@@ -445,15 +463,9 @@ pub fn blocks(text: &str, env: &BTreeMap<String, String>) -> Vec<ComposeBlock> {
                 update_reason: update_reason(&service, image.as_deref(), built, &mounts),
                 display: displays.get(&service).cloned().unwrap_or_default(),
                 icon: label(ICON_LABEL),
-                engine: image.as_deref().and_then(Engine::detect).map(Engine::key),
+                engine,
                 update: wants_update(label(UPDATE_LABEL).as_deref()),
-                ports: body
-                    .get("ports")
-                    .and_then(Value::as_sequence)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|entry| shown_port(entry, &filled))
-                    .collect(),
+                ports,
                 volumes: mounts
                     .into_iter()
                     .zip(reasons)
@@ -518,6 +530,30 @@ fn check_of(body: &Value, env: &BTreeMap<String, String>) -> BlockCheck {
         Some(Some(Health::Disabled)) => BlockCheck::Off,
         Some(Some(Health::Check(_))) | None => BlockCheck::InFile,
     }
+}
+
+/// A check that asks for a page, as the last lines of a service whose keys are indented by `step`.
+fn example_check(step: usize, ports: &[String]) -> String {
+    let port = ports.iter().find_map(|port| tcp_port(port)).unwrap_or(8080);
+    let (key, value) = (pad(step), pad(2 * step));
+
+    [
+        format!("{key}healthcheck:"),
+        format!(r#"{value}test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:{port}/ || exit 1"]"#),
+        format!("{value}interval: 10s"),
+        format!("{value}timeout: 5s"),
+        format!("{value}retries: 3"),
+        format!("{value}start_period: 30s"),
+    ]
+    .join("\n")
+}
+
+/// The container's side of a published port as a card shows it, the first one of a range.
+fn tcp_port(port: &str) -> Option<u16> {
+    let (pair, protocol) = port.split_once('/').unwrap_or((port, "tcp"));
+    let inside = pair.rsplit(':').next()?.split('-').next()?;
+
+    inside.parse().ok().filter(|_| protocol == "tcp")
 }
 
 fn shown_port(entry: &Value, filled: &impl Fn(String) -> String) -> Option<String> {
@@ -1786,5 +1822,73 @@ services:
             ]
             .map(|(service, check)| (service.to_owned(), check))
         );
+    }
+    #[test]
+    fn an_example_check_fits_the_end_of_its_block() {
+        let narrow = r#"
+services:
+  web:
+    image: x
+    ports: ["53:53/udp", "127.0.0.1:8443:443", "81:80"]
+  plain:
+    image: x
+    command: |
+      serve
+  tuned:
+    image: x
+    healthcheck:
+      interval: 5s
+  off:
+    image: x
+    healthcheck: {disable: true}
+  tested:
+    image: x
+    healthcheck: {test: x}
+  job: {image: x, restart: "no"}
+  inline: {image: x}
+  db:
+    image: postgres:18.1
+"#;
+        let wide: String = narrow
+            .lines()
+            .map(|line| format!("{}{line}\n", pad(indent(line))))
+            .collect();
+        for file in [narrow, &wide] {
+            let all = blocks(file, &BTreeMap::new());
+            let example = |name: &str| {
+                all.iter()
+                    .find(|block| block.service == name)
+                    .unwrap()
+                    .check_example
+                    .clone()
+            };
+            let port = |name: &str| {
+                let example = example(name).unwrap();
+                let from = example.find("127.0.0.1:").unwrap() + "127.0.0.1:".len();
+                example[from..].split('/').next().unwrap().to_owned()
+            };
+            assert_eq!(port("web"), "443");
+            assert_eq!(port("plain"), "8080");
+            for name in ["tested", "job", "inline", "db"] {
+                assert_eq!(example(name), None, "{name}");
+            }
+
+            for (name, old) in [("web", None), ("plain", None), ("tuned", Some(2)), ("off", Some(1))] {
+                let text = &all.iter().find(|block| block.service == name).unwrap().text;
+                let with = |text: &str| replace_block(file, name, &format!("{text}{}\n", example(name).unwrap()));
+                let after = match old {
+                    None => with(text),
+                    Some(lines) => {
+                        // A second `healthcheck:` is a key twice.
+                        assert!(with(text).is_err(), "{name}");
+                        let kept: Vec<&str> = text.lines().collect();
+                        with(&(kept[..kept.len() - lines].join("\n") + "\n"))
+                    }
+                };
+                let stack = Stack::parse("s", &after.unwrap(), &BTreeMap::new()).unwrap();
+                let service = stack.services.iter().find(|service| service.name == name).unwrap();
+                assert!(matches!(service.health, Some(Health::Check(_))), "{name}");
+            }
+        }
     }
 }

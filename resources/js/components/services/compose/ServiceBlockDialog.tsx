@@ -1,4 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 
 import Field from '@/components/Field';
 import { useEngineVersions } from '@/components/services/compose/AddDatabase';
@@ -10,6 +11,7 @@ import { Autocomplete } from '@/components/ui/base/autocomplete';
 import { Checkbox } from '@/components/ui/base/checkbox';
 import Breakable from '@/components/ui/Breakable';
 import Button from '@/components/ui/Button';
+import CopyBlock from '@/components/ui/CopyBlock';
 import Dialog from '@/components/ui/Dialog';
 import type { IconFallback } from '@/components/ui/EntityIcon';
 import IconPicker from '@/components/ui/IconPicker';
@@ -146,6 +148,9 @@ export default function ServiceBlockDialog({
         null,
     );
     const [sending, setSending] = useState(false);
+    const [showsCheck, setShowsCheck] = useState(false);
+    const checkButton = useRef<HTMLButtonElement>(null);
+    const checkExample = useRef<HTMLFieldSetElement>(null);
 
     const known = work?.blocks ?? blocks;
     const block = known.find(({ service }) => service === name) ?? opened;
@@ -369,8 +374,36 @@ export default function ServiceBlockDialog({
                 />
                 {problem('volume')}
 
-                <div className="space-y-1.5">
-                    <h3 className="text-sm font-medium">Its part of the Compose file</h3>
+                <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                        <h3 className="text-sm font-medium">Its part of the Compose file</h3>
+                        {block.check_example && !showsCheck && (
+                            <Button
+                                ref={checkButton}
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                icon="add"
+                                onClick={() => {
+                                    flushSync(() => setShowsCheck(true));
+                                    checkExample.current?.focus();
+                                }}
+                            >
+                                Add a health check
+                            </Button>
+                        )}
+                    </div>
+                    {block.check_example && showsCheck && (
+                        <CheckExample
+                            ref={checkExample}
+                            example={block.check_example}
+                            replaces={block.check !== 'missing'}
+                            onClose={() => {
+                                flushSync(() => setShowsCheck(false));
+                                checkButton.current?.focus();
+                            }}
+                        />
+                    )}
                     <LiveEditor
                         text={text}
                         revision={revision}
@@ -394,6 +427,43 @@ export default function ServiceBlockDialog({
                 </div>
             </form>
         </Dialog>
+    );
+}
+
+/** A health check to copy. The hub can't know which page tells that an app works, so it writes none itself. */
+export function CheckExample({
+    ref,
+    example,
+    replaces,
+    onClose,
+}: {
+    ref?: React.Ref<HTMLFieldSetElement>;
+    example: string;
+    /** Whether the service has a `healthcheck` already, which a second one would clash with. */
+    replaces: boolean;
+    onClose: () => void;
+}) {
+    const id = useId();
+
+    return (
+        <fieldset ref={ref} tabIndex={-1} aria-describedby={id} className="space-y-3 border-l-2 border-line py-1 pl-4">
+            <legend className="sr-only">Add a health check</legend>
+            <p id={id} className="max-w-prose text-sm text-fg-muted">
+                With a health check the hub keeps the old version until the new one is healthy. Copy this, change it to
+                fit, and paste it at the end of the text below.
+                {replaces && ' Remove the healthcheck that is there first.'}
+            </p>
+            <CopyBlock text={example} exact />
+            <div className="flex flex-wrap items-start justify-between gap-3">
+                <p className="max-w-prose text-xs text-fg-muted">
+                    It asks a page with <code>wget</code>, which the image must have. Use a page that only answers when
+                    the app works.
+                </p>
+                <Button type="button" variant="ghost" size="sm" onClick={onClose}>
+                    Close
+                </Button>
+            </div>
+        </fieldset>
     );
 }
 
