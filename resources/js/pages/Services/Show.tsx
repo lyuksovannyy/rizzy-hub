@@ -197,7 +197,7 @@ export default function ServiceShow({
         service: service.uuid,
         texts,
         saved: { blocks: compose_services, warnings: stack.warnings, ports: stack.ports, error: stack.error },
-        active: tab === 'compose' || askingDeploy,
+        seenIn: askingDeploy ? 'question' : tab === 'compose' ? 'tab' : null,
     });
     // Mounted once it was opened: the editors are heavy, and their undo survives a look at another tab.
     const [composed, setComposed] = useState(false);

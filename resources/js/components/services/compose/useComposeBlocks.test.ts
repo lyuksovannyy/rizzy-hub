@@ -39,6 +39,7 @@ function page(savedText: string, draft = savedText) {
     let saved = savedText;
     let compose = draft;
     let revision = 0;
+    let seenIn: 'tab' | 'question' | null = 'tab';
     /** What the hub has against the saved file, whatever is typed. */
     let against = findingsIn(savedText);
     const draw = stage(() =>
@@ -51,7 +52,7 @@ function page(savedText: string, draft = savedText) {
                 dirty: { compose: compose !== saved, env: false },
             } as ServiceTexts,
             saved: { blocks: [], warnings: [], ports: against, error: null },
-            active: true,
+            seenIn,
         }),
     );
     const ports = () => draw().ports.map(({ port }) => port);
@@ -76,6 +77,10 @@ function page(savedText: string, draft = savedText) {
         /** The page's data came anew, with something else against the saved file. */
         reload: (findings: PortFinding[]) => {
             against = findings;
+            return ports();
+        },
+        look: (at: typeof seenIn) => {
+            seenIn = at;
             return ports();
         },
         current: () => draw().current(),
@@ -168,4 +173,33 @@ test('a draft is judged again once something else changed about the saved file',
     });
     expect(reload([against('8085')])).toEqual([]);
     expect(await pause()).toEqual([8086]);
+});
+
+test('a draft is judged again each time somebody comes to look, also when nothing is against the saved file', async () => {
+    const { type, look, pause } = page('8085:80 ');
+    type('80:80 ');
+    expect(await pause()).toEqual([80]);
+
+    // The port is freed on another tab.
+    vi.mocked(postJson).mockImplementation(async () => ({
+        compose: '80:80 ',
+        env: '',
+        blocks: [],
+        warnings: [],
+        ports: [],
+        error: null,
+        note: null,
+    }));
+    look(null);
+    await pause();
+    expect(postJson).toHaveBeenCalledOnce();
+    look('tab');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(look('tab')).toEqual([]);
+    expect(postJson).toHaveBeenCalledTimes(2);
+
+    look('question');
+    await pause();
+    await pause();
+    expect(postJson).toHaveBeenCalledTimes(3);
 });

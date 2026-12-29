@@ -31,7 +31,7 @@ type Known = Read & Texts & Around;
 interface Around {
     /** Goes up when a text is put in by anything but its editor. */
     put: number;
-    /** What the hub has against the saved file: something else has changed when this does. */
+    /** What the hub has against the saved file, and how often the reader came to look: something else may have changed since. */
     against: string;
 }
 
@@ -80,14 +80,14 @@ export function useComposeBlocks({
     service,
     texts: { compose, env, revisions, dirty, setCompose, setEnv },
     saved,
-    active,
+    seenIn,
 }: {
     service: string;
     texts: ServiceTexts;
     /** What the hub read in the saved file. */
     saved: Read;
-    /** Whether anybody sees them. */
-    active: boolean;
+    /** Where somebody sees them, or null. Each time that changes they are read again. */
+    seenIn: 'tab' | 'question' | null;
 }) {
     const [read, setRead] = useState<Known | null>(null);
     const edited = dirty.compose || dirty.env;
@@ -98,7 +98,11 @@ export function useComposeBlocks({
         setRead(null);
         setSavedPut(put);
     }
-    const against = saved.ports.map(({ message }) => message).join('\n');
+    // Another tab, page or service may have taken or freed a port since the last look.
+    const [look, setLook] = useState({ seenIn, count: 0 });
+    if (look.seenIn !== seenIn) setLook({ seenIn, count: look.count + (seenIn ? 1 : 0) });
+    const against = [look.count, ...saved.ports.map(({ message }) => message)].join('\n');
+    const isRead = read?.compose === compose && read.env === env;
     const answered = isAbout(read, { compose, env }, against);
     // A text the hub changed itself came with its answer; any other that is put in is not the one that was read.
     if (edited && answered && read.put !== put) setRead({ ...read, put });
@@ -122,7 +126,7 @@ export function useComposeBlocks({
     );
 
     useEffect(() => {
-        if (!active || !edited || answered) return;
+        if (!seenIn || !edited || answered) return;
         let current = true;
         const wait = setTimeout(
             () => {
@@ -130,13 +134,14 @@ export function useComposeBlocks({
                     .then((read) => current && setRead({ ...read, compose, env, put, against }))
                     .catch(() => current && setFailures((count) => count + 1));
             },
-            failures > 0 ? AGAIN : PAUSE,
+            // Nobody is typing in a text that was read before.
+            failures > 0 ? AGAIN : isRead ? 0 : PAUSE,
         );
         return () => {
             current = false;
             clearTimeout(wait);
         };
-    }, [ask, compose, env, edited, answered, active, failures, put, against]);
+    }, [ask, compose, env, edited, answered, isRead, seenIn, failures, put, against]);
     useEffect(() => setFailures(0), [compose, env]);
 
     return {
