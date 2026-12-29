@@ -213,6 +213,7 @@ async fn the_old_container_comes_back_with_its_port_and_data_when_the_new_one_fa
             &bad,
             &Started {
                 containers: rollout.new_containers(&bad),
+                settled: true,
                 ..Started::default()
             },
             Duration::from_secs(1),

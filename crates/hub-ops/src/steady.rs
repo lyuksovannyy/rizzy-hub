@@ -135,7 +135,7 @@ struct Watched {
     may_finish: bool,
     /// Its restart policy.
     restart: String,
-    /// Nothing else started with it that it could still be waiting for, so a few crashes tell.
+    /// Nothing in this deploy is left that it could still be waiting for, so a few crashes tell.
     alone: bool,
     /// Its first exit is its end.
     has_one_try: bool,
@@ -183,7 +183,7 @@ fn watched(stack: &Stack, started: &Started) -> Vec<Watched> {
         .containers
         .keys()
         .filter(|name| !started.checked.contains(*name));
-    let alone = unchecked.count() == 1;
+    let alone = unchecked.count() == 1 && started.settled;
 
     started
         .watched(stack)
@@ -195,7 +195,7 @@ fn watched(stack: &Stack, started: &Started) -> Vec<Watched> {
                 may_finish: !is_to_stay(stack, service),
                 restart: service.restart.clone(),
                 alone,
-                has_one_try: alone && started.settled && started.replaced.contains(&service.name),
+                has_one_try: alone && started.replaced.contains(&service.name),
                 fell_at_first: false,
                 first_look: None,
                 crashes: Crashes::default(),
@@ -378,6 +378,7 @@ pub(crate) mod tests {
             containers: containers
                 .map(|(service, name)| ((*service).to_owned(), (*name).to_owned()))
                 .collect(),
+            settled: true,
             ..Started::default()
         }
     }
@@ -429,7 +430,7 @@ pub(crate) mod tests {
         assert_eq!(web(&of(&["db", "web"], true)), (true, true));
         assert_eq!(
             web(&of(&["db", "web"], false)),
-            (true, false),
+            (false, false),
             "its turn came too early"
         );
         assert_eq!(web(&of(&["seed", "web"], true)), (false, false));
@@ -535,7 +536,6 @@ pub(crate) mod tests {
                 "services: {{web: {{image: x, restart: '{restart}', ports: ['80:80']}}}}"
             ));
             let mut started = started(&[("web", "next.s-web")]);
-            started.settled = true;
             started.replaced.extend(replaced.then(|| "web".to_owned()));
             let mut web = watched(&stack, &started).remove(0);
 
