@@ -1,6 +1,6 @@
 import { expect, test } from 'vite-plus/test';
 
-import { fitting, rowsToShow } from './fit';
+import { fitting, fittingIn, rowsToShow } from './fit';
 
 const box = { room: 100, rows: 1, gap: 10, more: 20 };
 
@@ -23,6 +23,17 @@ test('the "+N" stands on the last line, and the lines before it are filled', () 
 test('one that is wider than the box takes a line, and one is always shown', () => {
     expect(fitting([300, 30, 30], { ...box, rows: 2 })).toBe(3);
     expect(fitting([300, 30], box)).toBe(1);
+});
+
+test('a box with a height gets as many lines as stand in it whole', () => {
+    const widths = [60, 60, 60];
+    const size = { width: 100, line: 20, gap: 10, rowGap: 2, more: { width: 20, height: 24 } };
+    expect(fittingIn(widths, { ...size, height: 64 })).toBe(3);
+    // Half of the third line is no line.
+    expect(fittingIn(widths, { ...size, height: 55 })).toBe(2);
+    // Two lines have room, but not with the higher "+N" on the second.
+    expect(fittingIn(widths, { ...size, height: 45 })).toBe(1);
+    expect(fittingIn(widths, { ...size, height: 5 })).toBe(1);
 });
 
 test('rows that matter are never left out while another one is shown', () => {

@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/base/popover';
-import { fitting } from '@/lib/fit';
+import { fitting, fittingIn } from '@/lib/fit';
 import { cn } from '@/lib/utils';
 
 const line = 'flex flex-wrap items-center gap-1.5';
@@ -10,7 +10,8 @@ const moreClass = 'shrink-0 rounded-full bg-surface-2 px-2 py-0.5 text-xs/5 font
 
 /**
  * As many items as fit in `rows` lines, then "+N", which opens the rest on hover, focus and tap. Give
- * the items in the order they matter.
+ * the items in the order they matter. With `fill`, as many lines as stand whole in the room a flex column
+ * has left for them; in one as high as its content that is all of them.
  */
 export default function FitRow<T>({
     items,
@@ -21,7 +22,7 @@ export default function FitRow<T>({
     className,
 }: {
     items: T[];
-    rows?: number;
+    rows?: number | 'fill';
     keyOf: (item: T) => string;
     render: (item: T) => ReactNode;
     /** What they are, in the plural: "services". */
@@ -36,12 +37,29 @@ export default function FitRow<T>({
         const element = ruler.current;
         // In a tab that is not open everything measures 0.
         if (!element || element.clientWidth === 0) return;
-        const widths = [...element.children].map((child) => Math.ceil(child.getBoundingClientRect().width));
+        const boxes = [...element.children].map((child) => child.getBoundingClientRect());
+        const widths = boxes.map(({ width }) => Math.ceil(width));
         const more = widths.pop() ?? 0;
-        const gap = parseFloat(getComputedStyle(element).columnGap) || 0;
+        const style = getComputedStyle(element);
+        const gap = parseFloat(style.columnGap) || 0;
         // Not `clientWidth`, which rounds up: half a pixel too much room is one more line.
         const room = Math.floor(element.getBoundingClientRect().width);
-        setCount(fitting(widths, { room, rows, gap, more }));
+        if (rows !== 'fill') {
+            setCount(fitting(widths, { room, rows, gap, more }));
+            return;
+        }
+        const heights = boxes.map(({ height }) => height);
+        const pill = heights.pop() ?? 0;
+        setCount(
+            fittingIn(widths, {
+                width: room,
+                height: element.getBoundingClientRect().height,
+                line: Math.max(0, ...heights),
+                gap,
+                rowGap: parseFloat(style.rowGap) || 0,
+                more: { width: more, height: pill },
+            }),
+        );
     };
     const latest = useRef(measure);
     latest.current = measure;
@@ -57,25 +75,32 @@ export default function FitRow<T>({
 
     const shown = items.slice(0, count);
     const rest = items.slice(count);
+    const isFilling = rows === 'fill';
     const plus = `+${rest.length}`;
 
     return (
-        <div className="relative min-w-0">
+        <div className={cn('relative min-w-0', isFilling && 'flex min-h-0 flex-auto flex-col overflow-hidden')}>
             {/* Every item once more, to measure: what is left out has no width to read. */}
             <div
                 ref={ruler}
                 aria-hidden
                 inert
-                className={cn(line, className, 'invisible absolute inset-x-0 top-0 h-0 overflow-hidden')}
+                className={cn(
+                    line,
+                    className,
+                    'invisible overflow-hidden',
+                    // With `fill` it also gives the box the height all of them take.
+                    isFilling ? 'min-h-0 flex-auto content-start' : 'absolute inset-x-0 top-0 h-0',
+                )}
             >
                 {items.map((item) => (
                     <span key={keyOf(item)} className="max-w-full shrink-0">
                         {render(item)}
                     </span>
                 ))}
-                <span className={moreClass}>+{items.length}</span>
+                <span className={cn(moreClass, isFilling && 'absolute')}>+{items.length}</span>
             </div>
-            <ul aria-label={label} className={cn(line, className)}>
+            <ul aria-label={label} className={cn(line, className, isFilling && 'absolute inset-x-0 top-0')}>
                 {shown.map((item) => (
                     // Alone beside the "+N", a long one is cut to leave it room.
                     <li

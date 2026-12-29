@@ -1,5 +1,5 @@
 import { Link, router, useForm, usePage } from '@inertiajs/react';
-import { createContext, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import Badge from '@/components/ui/Badge';
@@ -94,7 +94,7 @@ export interface RecentDeployment {
     service: { uuid: string; name: string; project: string | null } & Look;
 }
 
-const gib = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
+const gib = (bytes: number) => (bytes / 1024 ** 3).toFixed(1);
 
 function uptime(seconds: number): string {
     const days = Math.floor(seconds / 86400);
@@ -703,7 +703,7 @@ export function BookmarksWidget({
                                     onContextMenu={opens({ bookmark })}
                                     onEdit={onEdit(bookmark)}
                                     className={cn(
-                                        'inline-flex h-7.5 max-w-56 items-center gap-1.5 rounded-lg text-sm text-fg-muted hover:bg-hover hover:text-fg',
+                                        'inline-flex h-7.5 max-w-56 items-center gap-1.5 rounded-lg text-sm text-fg-muted hover:bg-hover hover:text-fg pointer-coarse:h-11 pointer-coarse:min-w-11',
                                         bookmark.title ? 'px-2' : 'w-7.5 justify-center',
                                     )}
                                 >
@@ -1163,11 +1163,55 @@ export function HiddenWidget({ title, caption, bar }: { title: string; caption: 
     );
 }
 
+/**
+ * A card of a few lines. Where it is too low for them they first move together, then whole lines go, by
+ * their `data-drop`, the lowest first: never a part of one. What went is told on hover.
+ */
 function StatCard({ caption, children }: { caption: string; children: ReactNode }) {
     const shown = useContext(TitleShown);
+    const card = useRef<HTMLDivElement>(null);
+
+    const fit = () => {
+        const element = card.current;
+        if (!element) return;
+        const isTooLow = () => element.scrollHeight > element.clientHeight + 1;
+        const lines = [...element.querySelectorAll<HTMLElement>('[data-drop]')].sort(
+            (a, b) => Number(a.dataset.drop) - Number(b.dataset.drop),
+        );
+        lines.forEach((line) => (line.hidden = false));
+        element.toggleAttribute('data-tight', false);
+        element.toggleAttribute('data-tight', isTooLow());
+        const dropped: string[] = [];
+        for (const line of lines) {
+            if (!isTooLow()) break;
+            dropped.push(line.dataset.told ?? line.innerText);
+            line.hidden = true;
+        }
+        element.title = dropped.join('\n');
+    };
+    const latest = useRef(fit);
+    latest.current = fit;
+
+    // After every render: a line that says something else may need more room than it did.
+    useLayoutEffect(fit);
+    useEffect(() => {
+        const observer = new ResizeObserver(() => latest.current());
+        if (card.current) observer.observe(card.current);
+        void document.fonts?.ready.then(() => latest.current());
+        return () => observer.disconnect();
+    }, []);
+
     return (
-        <div className="flex h-full min-h-0 flex-col gap-2 overflow-hidden">
-            {shown ? <Caption>{caption}</Caption> : <h2 className="sr-only">{caption}</h2>}
+        <div
+            ref={card}
+            className="group/stat flex h-full min-h-0 flex-col gap-2 overflow-hidden data-tight:gap-1 *:data-drop:shrink-0"
+        >
+            {/* The same distance to the first line in every card of a row. */}
+            {shown ? (
+                <Caption className="group-data-tight/stat:mb-1">{caption}</Caption>
+            ) : (
+                <h2 className="sr-only">{caption}</h2>
+            )}
             {children}
         </div>
     );
@@ -1207,8 +1251,12 @@ export function ProjectsWidget({ overview }: { overview: Overview }) {
                     {overview.projects ?? 0}
                 </Link>
             </div>
-            <div className="mt-auto text-sm text-fg-muted">
-                {services} {services === 1 ? 'service' : 'services'} in them
+            <div data-drop={2} className="mt-auto text-sm text-fg-muted">
+                {services} {services === 1 ? 'service' : 'services'}
+                <span data-drop={1} data-told={`${services} services in them`}>
+                    {' '}
+                    in them
+                </span>
             </div>
         </StatCard>
     );
@@ -1217,19 +1265,26 @@ export function ProjectsWidget({ overview }: { overview: Overview }) {
 export function ServiceCountsWidget({ overview }: { overview: Overview }) {
     const { services = 0, fromGit = 0, databases = 0 } = overview;
     const compose = services - fromGit;
-    const summary = `${fromGit} Git · ${compose} Compose · ${databases} ${databases === 1 ? 'database' : 'databases'}`;
+    const sources = `${fromGit} Git · ${compose} Compose`;
+    const inDatabases = `${databases} ${databases === 1 ? 'database' : 'databases'}`;
 
     return (
         <StatCard caption="Services">
             <div className={big}>{services}</div>
             <Split
-                label={summary}
+                label={sources}
                 parts={[
                     { value: fromGit, className: 'bg-fg' },
                     { value: compose, className: 'bg-fg-subtle' },
                 ]}
             />
-            <div className="mt-auto text-sm text-fg-muted">{summary}</div>
+            <div data-drop={2} className="mt-auto text-sm text-fg-muted">
+                {sources}
+                <span data-drop={1} data-told={inDatabases}>
+                    {' '}
+                    · {inDatabases}
+                </span>
+            </div>
         </StatCard>
     );
 }
@@ -1260,7 +1315,7 @@ export function DeploysWidget({ overview }: { overview: Overview }) {
                     ))}
                 </div>
             </div>
-            <div className="mt-auto flex items-center gap-2 text-sm text-fg-muted">
+            <div data-drop={2} className="mt-auto flex items-center gap-2 text-sm text-fg-muted">
                 {change === null ? (
                     <span>{before === 0 && last === 0 ? 'No deploys in two weeks' : 'None the week before'}</span>
                 ) : (
@@ -1269,7 +1324,7 @@ export function DeploysWidget({ overview }: { overview: Overview }) {
                             {change > 0 ? '+' : change < 0 ? '−' : ''}
                             {Math.abs(change)}%
                         </Badge>
-                        <span>vs the week before</span>
+                        <span data-drop={1}>vs the week before</span>
                     </>
                 )}
             </div>
@@ -1299,17 +1354,14 @@ export function StatusWidget({ overview }: { overview: Overview }) {
             {counts.length === 0 ? (
                 <p className="text-sm text-fg-muted">No services yet</p>
             ) : (
-                <div className="text-sm text-fg-muted">
-                    {/* The card has the height of three lines. */}
-                    <FitRow
-                        items={counts}
-                        rows={3}
-                        keyOf={({ status }) => status}
-                        render={(count) => <CountOf {...count} />}
-                        label="statuses"
-                        className="gap-x-3 gap-y-0.5"
-                    />
-                </div>
+                <FitRow
+                    items={counts}
+                    rows="fill"
+                    keyOf={({ status }) => status}
+                    render={(count) => <CountOf {...count} />}
+                    label="statuses"
+                    className="gap-x-3 gap-y-0.5 text-sm text-fg-muted"
+                />
             )}
         </StatCard>
     );
@@ -1525,12 +1577,12 @@ export function ClockWidget({
                 </div>
             </div>
             {date && (
-                <div className="truncate text-sm text-fg-muted">
+                <div data-drop={2} className="truncate text-sm text-fg-muted">
                     {now.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}
                 </div>
             )}
             {greeting && (
-                <div className="truncate text-sm text-fg-muted" title={greeting}>
+                <div data-drop={1} className="truncate text-sm text-fg-muted" title={greeting}>
                     {greeting}
                 </div>
             )}
@@ -1578,15 +1630,15 @@ export function ServicesWidget({ services, error }: { services: Service[]; error
     );
 }
 
-function Meter({ label, used, total }: { label: string; used: number; total: number }) {
+function Meter({ label, used, total, drop }: { label: string; used: number; total: number; drop: number }) {
     const percent = total > 0 ? Math.round((used / total) * 100) : 0;
 
     return (
-        <div>
-            <div className="flex justify-between gap-2 text-xs text-fg-muted">
+        <div data-drop={drop} data-told={`${label}: ${percent}%`}>
+            <div className="flex flex-wrap justify-between gap-x-2 text-xs whitespace-nowrap text-fg-muted">
                 <span>{label}</span>
                 <span className="tabular-nums">
-                    {gib(used)} / {gib(total)}
+                    {gib(used)} / {gib(total)} GiB
                 </span>
             </div>
             <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-surface-2" title={`${percent}%`}>
@@ -1600,28 +1652,41 @@ function Meter({ label, used, total }: { label: string; used: number; total: num
 }
 
 export function MachineWidget({ host }: { host: HostStats }) {
+    const about = `${host.hostname} · ${host.cpus} CPUs · up ${uptime(host.uptime_secs)}`;
     return (
         <StatCard caption="This machine">
-            <div className="truncate text-xs text-fg-muted" title={host.hostname}>
-                {host.hostname} · {host.cpus} CPUs · up {uptime(host.uptime_secs)}
+            <div data-drop={1} className="truncate text-xs text-fg-muted" title={about}>
+                {about}
             </div>
-            <div className="grid grid-cols-3 gap-2 text-center">
-                {host.load.map((value, index) => (
-                    <div key={index}>
-                        <div className="text-lg font-semibold tabular-nums">{value.toFixed(2)}</div>
-                        <div className="text-xs text-fg-muted">load {[1, 5, 15][index]}m</div>
+            <div data-drop={2} data-told={`Load: ${host.load.map((value) => value.toFixed(2)).join(', ')}`}>
+                <div className="@container">
+                    {/* In a narrow card the numbers are smaller and the first one says "load" for all three. */}
+                    <div className="grid grid-cols-3 gap-2 text-center">
+                        {host.load.map((value, index) => (
+                            <div key={index}>
+                                <div className="text-sm/7 font-semibold tabular-nums @[12rem]:text-lg/7">
+                                    {value.toFixed(2)}
+                                </div>
+                                <div className="text-xs whitespace-nowrap text-fg-muted">
+                                    <span className={cn(index > 0 && 'hidden @[12rem]:inline')}>load </span>
+                                    {[1, 5, 15][index]}m
+                                </div>
+                            </div>
+                        ))}
                     </div>
-                ))}
+                </div>
             </div>
             <Meter
                 label="Memory"
                 used={host.memory_total_bytes - host.memory_available_bytes}
                 total={host.memory_total_bytes}
+                drop={3}
             />
             <Meter
                 label="Disk /"
                 used={host.disk_total_bytes - host.disk_available_bytes}
                 total={host.disk_total_bytes}
+                drop={4}
             />
         </StatCard>
     );

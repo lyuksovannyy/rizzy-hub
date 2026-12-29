@@ -24,6 +24,33 @@ export function fitting(
     return widths.length;
 }
 
+/** `fitting` where the box has a height instead of a number of lines, so none of them is cut. A "+N" may be higher. */
+export function fittingIn(
+    widths: number[],
+    {
+        width,
+        height,
+        line,
+        gap,
+        rowGap,
+        more,
+    }: {
+        width: number;
+        height: number;
+        line: number;
+        gap: number;
+        rowGap: number;
+        more: { width: number; height: number };
+    },
+): number {
+    const linesIn = (room: number) => Math.max(1, Math.floor((room + rowGap) / (line + rowGap)));
+    const box = { room: width, gap, more: more.width };
+    const all = fitting(widths, { ...box, rows: linesIn(height) });
+    if (all === widths.length) return all;
+
+    return fitting(widths, { ...box, rows: linesIn(height - Math.max(0, more.height - line)) });
+}
+
 /**
  * Which rows of these heights to show in `room`, when a line of height `more` must stand under them unless
  * all of them fit. Those that `matter` go first, so none of them is left out while another row is shown;
