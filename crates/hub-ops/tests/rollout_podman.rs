@@ -220,7 +220,7 @@ async fn the_old_container_comes_back_with_its_port_and_data_when_the_new_one_fa
         )
         .await
         .unwrap()
-        .expect("it exits at once");
+        .expect_err("it exits at once");
     assert_eq!(fallen.container, format!("next.{name}-web"));
     println!("{fallen:?}");
 
@@ -584,8 +584,8 @@ async fn a_container_that_ends_once_falls_beside_nothing_new() {
 
         println!("{fallen:?}");
         match is_first {
-            true => assert_eq!(fallen, None),
-            false => assert!(fallen.expect("it exited").at_first_exit),
+            true => assert_eq!(fallen.map(|steady| steady["web"]), Ok(1)),
+            false => assert!(fallen.expect_err("it exited").at_first_exit),
         }
     }
     clear(&engine, name, &[&volume]).await;

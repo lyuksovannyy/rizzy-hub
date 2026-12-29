@@ -9,7 +9,6 @@
 
 mod folders;
 
-use std::collections::BTreeMap;
 use std::time::Duration;
 
 use hub_ops::labels::{SOURCE_LABEL, is_helper};
@@ -377,10 +376,6 @@ async fn left_by_deploys(
         return Ok(());
     }
 
-    let ids: BTreeMap<&str, &str> = standing
-        .iter()
-        .map(|container| (container.name.as_str(), container.id.as_str()))
-        .collect();
     let is_old = |id: &str| {
         details
             .iter()
@@ -397,11 +392,7 @@ async fn left_by_deploys(
             report.note(format!("{name} was not given its name: {error}"));
         }
     }
-    let removed = left
-        .remove
-        .iter()
-        .filter_map(|name| Some((name, *ids.get(name.as_str())?)));
-    for (name, id) in removed.filter(|(_, id)| is_old(id)) {
+    for (id, name) in left.remove.iter().filter(|(id, _)| is_old(id)) {
         if !is_quiet(service).await? {
             return Ok(());
         }

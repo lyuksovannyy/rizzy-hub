@@ -286,14 +286,32 @@ impl Watched {
     }
 }
 
-impl Containers {
-    /// Watches what nothing else vouched for until each ran for `needs` without being started again,
-    /// and answers with the first that doesn't get there. An error says that the engine didn't
-    /// answer, and nothing about the containers.
-    pub async fn stay_up(&self, stack: &Stack, started: &Started, needs: Duration) -> Result<Option<Fallen>> {
-        let mut fallen = self.watch(&stack.name, watched(stack, started), needs, true).await?;
+/// How a watch ended for each.
+#[derive(Default)]
+struct Seen {
+    /// How often the engine had started each again at that moment, by service. One that crashes later
+    /// has a higher count.
+    steady: BTreeMap<String, i64>,
+    fallen: Vec<Fallen>,
+}
 
-        Ok(fallen.pop())
+impl Containers {
+    /// Watches what nothing else vouched for until each ran for `needs` without being started again.
+    /// Answers with how often each had been started again when it got there, by service, or with the
+    /// first that doesn't. An error says that the engine didn't answer, and nothing about the
+    /// containers.
+    pub async fn stay_up(
+        &self,
+        stack: &Stack,
+        started: &Started,
+        needs: Duration,
+    ) -> Result<std::result::Result<BTreeMap<String, i64>, Fallen>> {
+        let mut seen = self.watch(&stack.name, watched(stack, started), needs, true).await?;
+
+        Ok(match seen.fallen.pop() {
+            Some(fallen) => Err(fallen),
+            None => Ok(seen.steady),
+        })
     }
 
     /// `stay_up` for containers of `stack` that ran before and run again. Answers with every one that
@@ -302,13 +320,13 @@ impl Containers {
         let alone = returned.len() == 1;
         let watched = returned.iter().map(|one| one.watched(alone)).collect();
 
-        self.watch(stack, watched, needs, false).await
+        Ok(self.watch(stack, watched, needs, false).await?.fallen)
     }
 
     /// Watches until each is steady or has fallen, or until the `first` has fallen.
-    async fn watch(&self, stack: &str, mut left: Vec<Watched>, needs: Duration, first: bool) -> Result<Vec<Fallen>> {
+    async fn watch(&self, stack: &str, mut left: Vec<Watched>, needs: Duration, first: bool) -> Result<Seen> {
         let mut failures = 0;
-        let mut fallen = Vec::new();
+        let mut seen = Seen::default();
 
         while !left.is_empty() {
             match self.stack_containers(stack).await {
@@ -319,21 +337,25 @@ impl Containers {
                     for mut service in left {
                         let container = containers.iter().find(|c| c.name == service.container);
                         let reason = match service.look(container, needs, now) {
-                            Verdict::Steady => continue,
+                            Verdict::Steady => {
+                                let restarts = container.map_or(0, |container| container.restarts);
+                                seen.steady.insert(service.service, restarts);
+                                continue;
+                            }
                             Verdict::Waiting => {
                                 waiting.push(service);
                                 continue;
                             }
                             Verdict::Fallen(reason) => reason,
                         };
-                        fallen.push(Fallen {
+                        seen.fallen.push(Fallen {
                             container: service.container,
                             service: service.service,
                             reason,
                             at_first_exit: service.fell_at_first,
                         });
                         if first {
-                            return Ok(fallen);
+                            return Ok(seen);
                         }
                     }
                     left = waiting;
@@ -351,7 +373,7 @@ impl Containers {
             tokio::time::sleep(POLL).await;
         }
 
-        Ok(fallen)
+        Ok(seen)
     }
 }
 
@@ -688,5 +710,37 @@ pub(crate) mod tests {
             one("always").look(Some(&container("exited", 0, 1)), NEEDS, start),
             Verdict::Waiting
         );
+    }
+
+    /// The watch of one goes on while another one, which held already, begins to crash.
+    #[tokio::test]
+    async fn the_count_is_from_the_moment_each_held() {
+        let dir = std::env::temp_dir().join(format!("rizzy-steady-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/engine-that-falls-silent");
+        std::os::unix::fs::symlink(script, dir.join("podman")).unwrap();
+        let list = |web: i64| {
+            let one = |name: &str, restarts: i64| {
+                format!(r#"{{"Id":"{name}","Names":["next.s-{name}"],"State":"running","Restarts":{restarts}}}"#)
+            };
+            // Renamed, so nobody reads half of it.
+            std::fs::write(dir.join("next"), format!("[{},{}]", one("web", web), one("worker", 1))).unwrap();
+            std::fs::rename(dir.join("next"), dir.join("state")).unwrap();
+        };
+        list(0);
+        let stack = stack("services: {web: {image: x}, worker: {image: x}}");
+        let started = started(&[("web", "next.s-web"), ("worker", "next.s-worker")]);
+        let engine = Containers::local_through(dir.join("podman"));
+
+        let crashing = async {
+            tokio::time::sleep(Duration::from_millis(1700)).await;
+            list(7);
+        };
+        let (seen, ()) = tokio::join!(engine.stay_up(&stack, &started, Duration::from_millis(900)), crashing);
+
+        let expected = [("web", 0), ("worker", 1)].map(|(service, count)| (service.to_owned(), count));
+        assert_eq!(seen.unwrap(), Ok(BTreeMap::from(expected)));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
