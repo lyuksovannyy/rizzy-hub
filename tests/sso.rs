@@ -86,7 +86,7 @@ async fn setting_up_sso_installs_authentik_with_the_typed_admin(app: Application
     );
     assert!(AuthentikSetup::find_for(&authentik).await?.is_some());
     let project = Project::find_or_fail(authentik.project_id).await?;
-    assert_eq!(project.name, "Apps");
+    assert_eq!(project.name, "Installed apps");
 
     app.get("/sso")
         .with_cookies_from(&session)

@@ -88,7 +88,7 @@ async fn lab(app: &Application, test: &str) -> laravel::Result<Lab> {
     })
     .await?;
     let proxy = create!(Proxy { server: &server }).await?;
-    let project = create!(Project { name: "Apps" }).await?;
+    let project = create!(Project { name: "Installed apps" }).await?;
     let user = create!(User {
         name: "Egor",
         email: "egor@example.test",

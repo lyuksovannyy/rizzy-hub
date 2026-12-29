@@ -554,7 +554,7 @@ async fn the_migration_gives_a_service_with_two_apps_one_record(app: Application
 #[laravel::test]
 async fn the_migration_records_the_oldest_copy_of_each_app(app: Application) -> laravel::Result<()> {
     let home = server("home", Some("10.213.7.2")).await?;
-    let project = create!(Project { name: "Apps" }).await?;
+    let project = create!(Project { name: "Installed apps" }).await?;
     let from_the_catalog = async |name: &str, key: &str| {
         create!(Service {
             project: &project,
@@ -652,8 +652,10 @@ async fn forgejo_starts_closed_with_an_admin_for_the_hub_to_make(app: Applicatio
 }
 
 #[laravel::test]
-async fn installs_go_into_one_apps_project(app: Application) -> laravel::Result<()> {
+async fn installs_go_into_one_project_of_their_own(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
+    // Somebody's own, called like the tab was once.
+    let own = create!(Project { name: "Apps" }).await?;
     let home = server("home", Some("10.213.7.2")).await?;
 
     for key in ["grafana", "forgejo"] {
@@ -664,9 +666,10 @@ async fn installs_go_into_one_apps_project(app: Application) -> laravel::Result<
             .assert_redirect();
     }
 
-    let projects = Project::query().get().await?;
+    let projects = Project::query().filter(Project::id.ne(own.id)).get().await?;
     assert_eq!(projects.len(), 1);
-    assert_eq!(projects[0].name, "Apps");
+    assert_eq!(projects[0].name, "Installed apps");
+    assert_eq!(projects[0].services().count().await?, 2);
     app.assert_database_count("services", 2).await;
 
     Ok(())

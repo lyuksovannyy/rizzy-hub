@@ -73,7 +73,7 @@ async fn lab() -> laravel::Result<Lab> {
         wg_address: Some("10.213.7.2"),
     })
     .await?;
-    let project = create!(Project { name: "Apps" }).await?;
+    let project = create!(Project { name: "Installed apps" }).await?;
     let authentik = create!(Service {
         project: &project,
         server_id: Some(server.id),

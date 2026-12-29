@@ -34,8 +34,9 @@ pub struct Removal {
     pub forget: bool,
 }
 
-/// Adds an outpost of this Authentik to each of the servers, as an ordinary service in the Apps
-/// project. Its first deploy makes it known to Authentik. A server that can't take one refuses all.
+/// Adds an outpost of this Authentik to each of the servers, as an ordinary service in the
+/// project of installed apps. Its first deploy makes it known to Authentik. A server that can't take
+/// one refuses all.
 pub async fn store(hub: Section<Hub>, service: Service, Valid(form): Valid<NewOutposts>) -> laravel::Result<Redirect> {
     if !authentik::is_authentik(&service) {
         laravel::abort!(404);

@@ -61,7 +61,7 @@ async fn lab(app: &Application, test: &str) -> laravel::Result<Lab> {
         lan_address: Some("192.168.1.5"),
     })
     .await?;
-    let project = create!(Project { name: "Apps" }).await?;
+    let project = create!(Project { name: "Installed apps" }).await?;
     let service = async |name: &str, compose: &str| {
         create!(Service {
             project: &project,

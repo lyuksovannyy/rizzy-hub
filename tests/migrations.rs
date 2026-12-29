@@ -1,4 +1,4 @@
-use app::models::{Maintenance, Project, Service};
+use app::models::{AppInstall, InstallRole, Maintenance, Project, Service};
 use laravel::db::{self, col, values};
 use laravel::model::create;
 use laravel::testing::prelude::*;
@@ -93,6 +93,75 @@ async fn an_update_can_be_repeated(app: Application) -> laravel::Result<()> {
     updated_twice(&app).await
 }
 
+/// Three projects called "Apps" from before the rename: somebody's own, one with T3 Code in it, and
+/// the one the hub installed Grafana into.
+async fn only_the_project_of_installed_apps_is_renamed(app: &Application) -> laravel::Result<()> {
+    let project_with = async |name: &str, app_key: Option<&str>| {
+        let project = create!(Project { name: "Apps" }).await?;
+        let service = create!(Service {
+            project: &project,
+            name,
+            app_name: Service::app_name_for(name),
+            compose: "services: {}\n",
+        })
+        .await?;
+        if let Some(app_key) = app_key {
+            create!(AppInstall {
+                service: &service,
+                app_key,
+                role: InstallRole::Instance,
+                singleton_key: Some(app_key),
+            })
+            .await?;
+        }
+        Ok::<_, laravel::Error>(project)
+    };
+    let rename = async || {
+        let forgotten = db::table("migrations")
+            .filter(col("migration").like("2026_12_29_600001%"))
+            .delete()
+            .await?;
+        assert_eq!(forgotten, 1);
+        app.command("migrate --force").await.assert_successful();
+        Ok::<_, laravel::Error>(())
+    };
+    let read = async |project: &Project| Project::find_or_fail(project.id).await;
+
+    let own = project_with("Wiki", None).await?;
+    let agents = project_with("T3 Code", Some("t3code")).await?;
+    let installed = project_with("Grafana", Some("grafana")).await?;
+    // Twice: the second run finds nothing left to do.
+    for _ in 0..2 {
+        rename().await?;
+        assert_eq!(read(&own).await?.name, "Apps");
+        assert_eq!(read(&agents).await?.name, "Apps");
+        let renamed = read(&installed).await?;
+        assert_eq!(renamed.name, "Installed apps");
+        assert_eq!(
+            (renamed.uuid, renamed.updated_at),
+            (installed.uuid, installed.updated_at)
+        );
+    }
+
+    // With that name taken, nothing is merged and no second one is made.
+    let another = project_with("Forgejo", Some("forgejo")).await?;
+    rename().await?;
+    assert_eq!(read(&another).await?.name, "Apps");
+    assert_eq!(another.services().count().await?, 1);
+    let taken = Project::query()
+        .filter(Project::name.eq("Installed apps"))
+        .count()
+        .await?;
+    assert_eq!(taken, 1);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_project_of_installed_apps_gets_its_new_name(app: Application) -> laravel::Result<()> {
+    only_the_project_of_installed_apps_is_renamed(&app).await
+}
+
 fn app_on_mariadb() -> Application {
     let url = std::env::var("RIZZY_TEST_MARIADB").expect("RIZZY_TEST_MARIADB is mariadb://user:password@host:port/db");
 
@@ -107,5 +176,6 @@ fn app_on_mariadb() -> Application {
 async fn an_update_can_be_repeated_on_mariadb(app: Application) -> laravel::Result<()> {
     app.command("migrate --force").await.assert_successful();
 
-    updated_twice(&app).await
+    updated_twice(&app).await?;
+    only_the_project_of_installed_apps_is_renamed(&app).await
 }

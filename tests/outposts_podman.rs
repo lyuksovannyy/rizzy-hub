@@ -190,7 +190,7 @@ async fn a_real_outpost_guards_what_its_server_serves(app: Application) -> larav
         wg_address: Some(address.clone()),
     })
     .await?;
-    let project = create!(Project { name: "Apps" }).await?;
+    let project = create!(Project { name: "Installed apps" }).await?;
     let authentik = create!(Service {
         project: &project,
         name: "Authentik",

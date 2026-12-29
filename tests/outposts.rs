@@ -73,7 +73,7 @@ async fn lab(app: &Application, test: &str) -> laravel::Result<Lab> {
 
     let home = server("home", test, Some("10.213.7.2")).await?;
     let nas = server("nas", test, Some("10.213.7.3")).await?;
-    let project = create!(Project { name: "Apps" }).await?;
+    let project = create!(Project { name: "Installed apps" }).await?;
     let authentik = create!(Service {
         project: &project,
         server_id: Some(home.0.id),
@@ -346,7 +346,7 @@ async fn an_outpost_that_stops_keeps_its_domains_closed(app: Application) -> lar
     assert_eq!(told().await?.len(), 0, "one bad look is no news");
     let page = app.get("/apps").with_cookies_from(&lab.session).await;
     let page = serde_json::json!(page.assert_inertia().page()).to_string();
-    assert!(page.contains(r#""status":"unreachable""#), "the Apps page says so too");
+    assert!(page.contains(r#""status":"unreachable""#), "/apps says so too");
     for _ in 0..3 {
         app.tick("reopen-guards").await?;
     }
@@ -691,7 +691,7 @@ async fn an_outpost_that_never_answers_is_told_of(app: Application) -> laravel::
     assert_eq!(alerts().await?, ["Outpost on nas doesn't answer"]);
     let page = app.get("/apps").with_cookies_from(&lab.session).await;
     let page = serde_json::json!(page.assert_inertia().page()).to_string();
-    assert!(page.contains(r#""status":"unreachable""#), "the Apps page says so too");
+    assert!(page.contains(r#""status":"unreachable""#), "/apps says so too");
     assert_eq!(asked(&lab.nas.1), [OUTPOST.to_string()], "nothing asks it");
 
     lab.itself.down.lock().unwrap().clear();

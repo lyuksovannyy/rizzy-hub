@@ -24,8 +24,9 @@ pub struct NewInstall {
     pub hostname: Option<String>,
 }
 
-/// Installs a catalog app as an ordinary service in the Apps project: its Compose file with
-/// fresh secrets, its database adopted for backups, an optional domain, then the first deploy.
+/// Installs a catalog app as an ordinary service in the project of installed apps: its Compose
+/// file with fresh secrets, its database adopted for backups, an optional domain, then the first
+/// deploy.
 pub async fn store(
     hub: Section<Hub>,
     Authenticated(user): Authenticated<User>,
@@ -283,7 +284,8 @@ pub async fn apps_project() -> laravel::Result<Project> {
     }
 }
 
-pub const APPS_PROJECT: &str = "Apps";
+/// The name is all the hub knows that project by.
+pub const APPS_PROJECT: &str = "Installed apps";
 
 /// The app's name, numbered when the project already has a service called that.
 pub async fn unique_name(project: &Project, base: &str) -> laravel::Result<String> {

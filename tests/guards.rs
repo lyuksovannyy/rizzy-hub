@@ -53,7 +53,7 @@ async fn server(name: &str, test: &str, wg_address: &str) -> laravel::Result<(Se
 async fn lab(app: &Application, test: &str) -> laravel::Result<Lab> {
     let itself = fake(app);
     let home = server("home", test, "10.213.7.2").await?;
-    let project = create!(Project { name: "Apps" }).await?;
+    let project = create!(Project { name: "Installed apps" }).await?;
     let authentik = create!(Service {
         project: &project,
         server_id: Some(home.0.id),

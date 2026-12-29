@@ -242,7 +242,7 @@ async fn a_domain_can_ask_for_an_authentik_sign_in(app: Application) -> laravel:
     let vps = server("vps", "10.213.7.1").await?;
     let home = server("home", "10.213.7.2").await?;
     let proxy = create!(Proxy { server: &vps }).await?;
-    let project = create!(Project { name: "Apps" }).await?;
+    let project = create!(Project { name: "Installed apps" }).await?;
     let authentik = install_ready_authentik(&app, &session, &home).await?;
     let web = create!(Service {
         project: &project,

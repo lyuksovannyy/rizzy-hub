@@ -29,7 +29,8 @@ export default function ProjectDialog(props: {
 
 /** The hub finds these two by name, and makes one when it is missing. */
 const keptByName: Record<string, string> = {
-    Apps: 'Apps from the catalog go into the project named Apps. Renamed, it keeps its services, and the next install creates a new one.',
+    'Installed apps':
+        'Apps from Supported services go into the project named Installed apps, T3 Code into AI. Renamed, it keeps its services, and the next install creates a new one.',
     AI: 'T3 Code goes into the project named AI. Renamed, it keeps its services, and the next install creates a new one.',
 };
 
