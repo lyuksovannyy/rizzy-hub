@@ -88,6 +88,7 @@ pub async fn store(hub: Section<Hub>, service: Service, Valid(form): Valid<NewOu
 
 async fn create(core: &Service, server: &Server) -> laravel::Result<Service> {
     let server_id = server.placement();
+    let _turn = catalog::next_install().await;
 
     db::transaction_with_attempts(catalog::INSTALL_ATTEMPTS, async |_| {
         catalog::take_turn().await?;

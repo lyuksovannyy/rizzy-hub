@@ -134,6 +134,7 @@ pub async fn create_service(
     };
 
     catalog::release(app).await?;
+    let turn = catalog::next_install().await;
     let created = db::transaction_with_attempts(catalog::INSTALL_ATTEMPTS, async |_| {
         catalog::take_turn().await?;
         let placement = match catalog::place(app, server_id, machine.as_ref(), hostname).await? {
@@ -180,6 +181,7 @@ pub async fn create_service(
         Ok((service, placement.web_port))
     })
     .await;
+    drop(turn);
     let (service, web_port) = match created {
         // Another request installed it since the check above...
         Err(error) if db::is_unique_violation(&error) => match catalog::taken(app).await? {

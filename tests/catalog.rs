@@ -1210,7 +1210,9 @@ async fn an_outpost_is_listed_by_its_record_and_takes_no_place(app: Application)
 
 /// On a database file of its own, where every request has its own connection.
 fn app_with_connections() -> Application {
-    let file = concat!(env!("CARGO_TARGET_TMPDIR"), "/catalog.sqlite");
+    static FILES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let number = FILES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let file = format!("{}/catalog-{number}.sqlite", env!("CARGO_TARGET_TMPDIR"));
     for left_over in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{file}{left_over}"));
     }
@@ -1269,6 +1271,64 @@ async fn installs_that_lose_a_race_say_why(app: Application) -> laravel::Result<
     }
 
     Ok(())
+}
+
+/// Forgejo and Grafana both want port 3000, and either is saved only at the end of its install.
+async fn installs_at_once_get_ports_of_their_own(app: &Application) -> laravel::Result<()> {
+    app.command("migrate --force").await.assert_successful();
+    let sessions = [unlocked(app).await?, sign_in(app).await];
+    let home = server("home", Some("10.213.7.2")).await?;
+    let post = |session: &TestResponse, key: &str| {
+        app.post(format!("/apps/{key}/installs"))
+            .with_cookies_from(session)
+            .from("/apps")
+            .form([
+                ("server", home.uuid.to_string()),
+                ("name", "Egor".to_owned()),
+                ("username", "egor".to_owned()),
+                ("email", "egor@example.test".to_owned()),
+                ("password", "long enough one".to_owned()),
+                ("password_confirmation", "long enough one".to_owned()),
+            ])
+    };
+
+    for round in 0..5 {
+        let (first, second) = tokio::join!(post(&sessions[0], "forgejo"), post(&sessions[1], "grafana"));
+        first.assert_redirect();
+        second.assert_redirect();
+        let mut ports: Vec<String> = Service::query()
+            .get()
+            .await?
+            .iter()
+            .map(|service| service.variables()["PORT"].clone())
+            .collect();
+        ports.sort();
+        assert_eq!(ports, ["3000", "3001"], "round {round}");
+        idle().await?;
+        Service::query().delete().await?;
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_connections)]
+async fn two_apps_installed_at_once_get_ports_of_their_own(app: Application) -> laravel::Result<()> {
+    installs_at_once_get_ports_of_their_own(&app).await
+}
+
+fn app_on_mariadb() -> Application {
+    let url = std::env::var("RIZZY_TEST_MARIADB").expect("RIZZY_TEST_MARIADB is mariadb://user:password@host:port/db");
+
+    app::testing::without_refresh()
+        .with_envs([("DB_CONNECTION", "mariadb"), ("DATABASE_URL", &url)])
+        .create()
+}
+
+/// Needs an empty database: `RIZZY_TEST_MARIADB=mariadb://… cargo test --test catalog -- --ignored`.
+#[laravel::test(app = app_on_mariadb)]
+#[ignore = "needs a MariaDB"]
+async fn two_apps_installed_at_once_get_ports_of_their_own_on_mariadb(app: Application) -> laravel::Result<()> {
+    installs_at_once_get_ports_of_their_own(&app).await
 }
 
 /// The environment as the service page shows it, and its seal.

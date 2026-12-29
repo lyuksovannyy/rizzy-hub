@@ -96,6 +96,7 @@ pub async fn install(hub: &Hub, server: &Server) -> laravel::Result<Result<Agent
     let chosen = chosen_harnesses().await?;
 
     let name = format!("T3 Code {}", server.name);
+    let turn = catalog::next_install().await;
     let created = db::transaction_with_attempts(catalog::INSTALL_ATTEMPTS, async |_| {
         catalog::take_turn().await?;
         let placement = match catalog::place(&APP, server.placement(), Some(server), None).await? {
@@ -136,6 +137,7 @@ pub async fn install(hub: &Hub, server: &Server) -> laravel::Result<Result<Agent
         Ok(Ok((service, instance)))
     })
     .await;
+    drop(turn);
     let created = match created {
         // Another request put it there since the check above...
         Err(error) if db::is_unique_violation(&error) => {

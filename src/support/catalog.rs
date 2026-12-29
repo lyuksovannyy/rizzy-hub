@@ -361,8 +361,17 @@ pub async fn release(app: &App) -> laravel::Result<()> {
     Ok(())
 }
 
+static INSTALLING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Held from before an install's transaction until it is saved, so that of two installs at once the second
+/// one sees the ports the first one chose. Only the web server installs apps.
+pub async fn next_install() -> tokio::sync::MutexGuard<'static, ()> {
+    INSTALLING.lock().await
+}
+
 /// Belongs first in an install's transaction: a write that changes nothing, which makes SQLite wait
-/// for its turn. One that begins with a read fails at once when another request wrote after it.
+/// for its turn. One that begins with a read fails at once when another request wrote after it. It holds
+/// nobody up on MariaDB, where no row is locked by it.
 pub async fn take_turn() -> laravel::Result<()> {
     AppInstall::query().filter(AppInstall::id.eq(0)).delete().await?;
 
