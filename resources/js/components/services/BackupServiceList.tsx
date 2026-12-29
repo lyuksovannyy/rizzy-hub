@@ -45,12 +45,12 @@ const columns: Column<BackupServiceRow>[] = [
         cell: ({ report }) =>
             report.last_good_at ? (
                 <>
-                    <span className="md:hidden">Last good </span>
+                    <span className="in-[table]:hidden">Last good </span>
                     <Time value={report.last_good_at} />
                 </>
             ) : (
                 <span className="text-fg-muted">
-                    None yet<span className="md:hidden">: no good backup</span>
+                    None yet<span className="in-[table]:hidden">: no good backup</span>
                 </span>
             ),
         filter: { kind: 'date' },

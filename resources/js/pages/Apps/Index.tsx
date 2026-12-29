@@ -109,7 +109,7 @@ export default function AppsIndex({
             <PageHeader
                 icon="apps"
                 title="Supported services"
-                description="The apps the hub can install for you, and where each one runs."
+                description="What the hub can install for you, and where each one runs."
             />
 
             <DataList

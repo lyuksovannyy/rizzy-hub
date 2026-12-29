@@ -58,7 +58,7 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
 export function StandingCell({ report, named = false }: { report: BackupReport; named?: boolean }) {
     return (
         <span className="block min-w-0">
-            {named && <span className="md:hidden">Backups: </span>}
+            {named && <span className="in-[table]:hidden">Backups: </span>}
             <Status value={report.standing} detail={report.detail ?? undefined} />
             {report.reason && (
                 <span className="line-clamp-2 max-w-md min-w-[26ch] text-xs text-fg-muted" title={report.reason}>

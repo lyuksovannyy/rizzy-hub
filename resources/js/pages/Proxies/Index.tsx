@@ -96,12 +96,13 @@ const columns: Column<Proxy>[] = [
         cell: ({ synced_at }) =>
             synced_at ? (
                 <>
-                    <span className="md:hidden">Pushed </span>
+                    {/* A table's heading says it; rows have none, on a wide screen either. */}
+                    <span className="in-[table]:hidden">Pushed </span>
                     <Time value={synced_at} />
                 </>
             ) : (
                 <span className="text-fg-muted">
-                    Never<span className="md:hidden"> pushed</span>
+                    Never<span className="in-[table]:hidden"> pushed</span>
                 </span>
             ),
         filter: { kind: 'date' },

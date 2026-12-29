@@ -87,7 +87,8 @@ export default function Tabs<K extends string>({
                             </span>
                         )}
                         {tab.note && (
-                            <span className="rounded-full bg-surface-2 px-2 text-xs/5 font-medium text-accent-ink">
+                            // Opaque on the open tab: a third tint on two others would leave the accent too little contrast.
+                            <span className="rounded-full bg-surface-2 px-2 text-xs/5 font-medium text-accent-ink in-data-active:bg-panel">
                                 {tab.note}
                             </span>
                         )}

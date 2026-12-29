@@ -128,7 +128,7 @@ const columns: Column<ServerRow>[] = [
         cell: (server) => (
             // A phone's row has no heading to say what the number is, and nothing to say about an unknown one.
             <span className={diskPercent(server) === null ? 'max-md:hidden' : undefined}>
-                <span className="md:hidden">Disk </span>
+                <span className="in-[table]:hidden">Disk </span>
                 <Share
                     value={diskPercent(server)}
                     of={server.disk_total_bytes}
@@ -179,7 +179,7 @@ const columns: Column<ServerRow>[] = [
             lastCheck(server) ? (
                 <span className="block space-y-1">
                     <span className="block whitespace-nowrap">
-                        <span className="md:hidden">Checked </span>
+                        <span className="in-[table]:hidden">Checked </span>
                         <Time value={lastCheck(server)} />
                     </span>
                     {server.status_detail && (
@@ -190,7 +190,7 @@ const columns: Column<ServerRow>[] = [
                 </span>
             ) : (
                 <span className="text-fg-muted">
-                    Never<span className="md:hidden"> checked</span>
+                    Never<span className="in-[table]:hidden"> checked</span>
                 </span>
             ),
         filter: { kind: 'date' },

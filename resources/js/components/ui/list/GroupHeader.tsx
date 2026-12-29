@@ -24,14 +24,14 @@ export default function GroupHeader({
     onFold: (key: string, folded: boolean) => void;
 }) {
     return (
-        <div className="flex gap-x-4">
+        <div className="flex gap-x-4 max-md:gap-x-2">
             <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-3 gap-y-1 pointer-coarse:gap-y-0">
                 <button
                     type="button"
                     aria-expanded={!group.collapsed}
                     disabled={group.count === 0}
                     onClick={() => onFold(group.key, !group.collapsed)}
-                    className="tap -ml-1.5 min-w-0 gap-2 px-1.5 py-1 text-left text-sm font-medium text-fg not-off:hover:bg-hover"
+                    className="tap -ml-1.5 min-w-0 gap-2 px-1.5 py-1 text-left text-sm font-medium max-md:pr-0 text-fg not-off:hover:bg-hover"
                 >
                     <Icon
                         name="chevron"

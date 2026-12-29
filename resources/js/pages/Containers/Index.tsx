@@ -198,7 +198,7 @@ function groupingsFor({ rows, machines, failed }: Fleet<Container>): ListGroupin
             title: ({ key, label }) => {
                 const { owner, machine } = rows.find((row) => stackKey(row) === key) ?? {};
                 return machine ? (
-                    <span className="inline-flex flex-wrap items-baseline gap-x-1.5">
+                    <span className="inline-flex flex-wrap items-baseline gap-x-1.5 max-md:gap-x-1">
                         {owner ? (
                             <OwnerName owner={owner} linked={false} />
                         ) : (
@@ -217,7 +217,8 @@ function groupingsFor({ rows, machines, failed }: Fleet<Container>): ListGroupin
                 return (
                     owner?.href && (
                         <Link href={owner.href} className="text-accent-ink hover:underline">
-                            Open {owner.kind}
+                            {/* A phone's line has the room for the name instead. */}
+                            Open<span className="max-md:sr-only"> {owner.kind}</span>
                         </Link>
                     )
                 );
