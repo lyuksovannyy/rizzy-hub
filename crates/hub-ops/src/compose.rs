@@ -1123,7 +1123,11 @@ fn depends_on(service: &str, value: Option<&Value>) -> Result<Vec<Dependency>> {
 }
 
 pub(crate) fn port(value: &Value) -> Result<String> {
-    let spec = match value {
+    let mut value = value.clone();
+    value
+        .apply_merge()
+        .map_err(|error| invalid("port", &error.to_string()))?;
+    let spec = match &value {
         Value::Mapping(map) => {
             let field = |key: &str| map.get(key).and_then(scalar);
             let target = field("target").unwrap_or_default();
@@ -1409,6 +1413,24 @@ volumes:
     /// The steps of a first deploy.
     fn every_step(stack: &Stack) -> Vec<Step> {
         crate::rollout::tests::steps_of(stack, &[])
+    }
+
+    #[test]
+    fn a_port_may_come_through_a_merge_in_its_entry() {
+        let ports = |entry: &str| {
+            let file = format!(
+                "x-bind: &bind {{published: 8080, protocol: udp}}\nservices:\n  web: {{image: x, ports: [{entry}]}}\n"
+            );
+            Stack::parse("s", &file, &BTreeMap::new()).map(|stack| stack.services[0].ports.clone())
+        };
+
+        assert_eq!(ports("{<<: *bind, target: 80}").unwrap(), ["8080:80/udp"]);
+        assert_eq!(
+            ports("{<<: *bind, target: 80, published: 81}").unwrap(),
+            ["81:80/udp"],
+            "what stands there goes first"
+        );
+        assert!(ports("{<<: 8080, target: 80}").is_err());
     }
 
     #[test]
