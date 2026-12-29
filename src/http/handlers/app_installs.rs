@@ -132,13 +132,14 @@ pub async fn create_service(
         Some(hostname) => Some(proxy_for_install(hostname, server_id).await?),
         None => None,
     };
-    let Some(placement) = catalog::place(app, server_id, machine.as_ref(), hostname).await? else {
-        invalid!(server => "That server has no WireGuard address yet. Join it to the network first.");
-    };
 
     catalog::release(app).await?;
     let created = db::transaction_with_attempts(catalog::INSTALL_ATTEMPTS, async |_| {
         catalog::take_turn().await?;
+        let placement = match catalog::place(app, server_id, machine.as_ref(), hostname).await? {
+            Ok(placement) => placement,
+            Err(reason) => invalid!(server => reason),
+        };
         let project = apps_project().await?;
         let name = unique_name(&project, app.name).await?;
         let backups = Service::backups_for(&project);
@@ -176,10 +177,10 @@ pub async fn create_service(
             authentik_setup::begin(&service, admin.clone()).await?;
         }
 
-        Ok(service)
+        Ok((service, placement.web_port))
     })
     .await;
-    let service = match created {
+    let (service, web_port) = match created {
         // Another request installed it since the check above...
         Err(error) if db::is_unique_violation(&error) => match catalog::taken(app).await? {
             Some(reason) => invalid!(server => reason),
@@ -189,7 +190,7 @@ pub async fn create_service(
     };
 
     let domain = hostname.zip(proxy);
-    match furnish(hub, app, service.clone(), domain, placement.web_port).await {
+    match furnish(hub, app, service.clone(), domain, web_port).await {
         Ok(created) => Ok(created),
         // Such as a name somebody else took since the check. Nothing runs yet, and a service left
         // behind would keep the app's only place...

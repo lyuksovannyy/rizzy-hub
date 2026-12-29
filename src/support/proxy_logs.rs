@@ -70,7 +70,10 @@ pub async fn upgrade(service: &mut Service) -> laravel::Result<Option<String>> {
         return Ok(None);
     }
 
-    let port = catalog::free_port(service.server_id, catalog::LOKI_PORT.default).await?;
+    let port = match catalog::free_port(service.server_id, catalog::LOKI_PORT.default).await? {
+        Ok(port) => port,
+        Err(reason) => return Ok(Some(format!("! The proxies' access logs have no Loki yet: {reason}"))),
+    };
     let mut env = service.env.as_deref().map(String::to_owned).unwrap_or_default();
     if !env.is_empty() && !env.ends_with('\n') {
         env.push('\n');

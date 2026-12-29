@@ -106,10 +106,10 @@ async fn databases_on_one_server_get_their_own_wireguard_ports(_app: Application
     let project = create!(Project { name: "Lab" }).await?;
     let nas = server("nas", Some("10.213.7.2")).await?;
 
-    assert_eq!(databases::free_port(Engine::MariaDb, Some(nas.id)).await?, 3306);
+    assert_eq!(databases::free_port(Engine::MariaDb, Some(nas.id)).await?, Ok(3306));
     database(&project, Some(nas.id), 3306).await?;
-    assert_eq!(databases::free_port(Engine::MariaDb, Some(nas.id)).await?, 3307);
-    assert_eq!(databases::free_port(Engine::MariaDb, None).await?, 3306);
+    assert_eq!(databases::free_port(Engine::MariaDb, Some(nas.id)).await?, Ok(3307));
+    assert_eq!(databases::free_port(Engine::MariaDb, None).await?, Ok(3306));
 
     Ok(())
 }
@@ -128,8 +128,8 @@ async fn a_database_avoids_the_port_of_a_service(_app: Application) -> laravel::
         compose: publishing("3305-3307:1-3")
     })
     .await?;
-    assert_eq!(free(nas.id).await?, 3308);
-    assert_eq!(free(vps.id).await?, 3306);
+    assert_eq!(free(nas.id).await?, Ok(3308));
+    assert_eq!(free(vps.id).await?, Ok(3306));
 
     // What it was deployed with counts for as long as it runs.
     create!(Deployment {
@@ -144,7 +144,16 @@ async fn a_database_avoids_the_port_of_a_service(_app: Application) -> laravel::
         compose: publishing("3307:1")
     })
     .await?;
-    assert_eq!(free(nas.id).await?, 3308);
+    assert_eq!(free(nas.id).await?, Ok(3308));
+
+    update!(shop {
+        compose: publishing("3307-65535:1-62229")
+    })
+    .await?;
+    assert_eq!(
+        free(nas.id).await?.unwrap_err(),
+        "No port from 3306 up is free on nas. Change one of a service there first."
+    );
 
     Ok(())
 }

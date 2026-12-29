@@ -10,8 +10,8 @@ use std::time::Duration;
 use app::config::hub::Hub;
 use app::events::{OperationFinished, OperationKind, Outcome};
 use app::models::{
-    Backup, BackupCopy, Database, DatabaseBackup, Deployment, GitProvider, HubBackup, Project, Proxy,
-    RecoveryKey, S3Destination, Server, Service, ServiceDomain, User,
+    Backup, BackupCopy, Database, DatabaseBackup, Deployment, GitProvider, HubBackup, Project, Proxy, RecoveryKey,
+    S3Destination, Server, Service, ServiceDomain, User,
 };
 use app::support::backup_compare::Level;
 use app::support::backup_identity::Identity;

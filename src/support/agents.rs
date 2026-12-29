@@ -85,24 +85,24 @@ pub async fn install(hub: &Hub, server: &Server) -> laravel::Result<Result<Agent
     if let Some(reason) = catalog::unfit(&APP, Some(server)) {
         return Ok(Err(reason));
     }
-    let Some(placement) = catalog::place(&APP, server.placement(), Some(server), None).await? else {
-        return Ok(Err("That server has no WireGuard address yet.".into()));
-    };
 
     let authority = certificates::authority().await?;
-    let mut env = APP.env(&placement);
-    env.push_str(&format!(
+    let own = format!(
         "IMAGE={}\nT3_VERSION={}\nHUB_CA={}\n",
         hub.t3_image,
         hub.t3_version,
         hex::encode(&authority.cert_pem)
-    ));
+    );
     let chosen = chosen_harnesses().await?;
-    env = catalog::with_variables(&env, &harnesses::variables(&chosen));
 
     let name = format!("T3 Code {}", server.name);
     let created = db::transaction_with_attempts(catalog::INSTALL_ATTEMPTS, async |_| {
         catalog::take_turn().await?;
+        let placement = match catalog::place(&APP, server.placement(), Some(server), None).await? {
+            Ok(placement) => placement,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        let env = catalog::with_variables(&(APP.env(&placement) + &own), &harnesses::variables(&chosen));
         let project = project().await?;
         let backups = Service::backups_for(&project);
         let service = create!(Service {
@@ -111,7 +111,7 @@ pub async fn install(hub: &Hub, server: &Server) -> laravel::Result<Result<Agent
             name: &name,
             app_name: Service::app_name_for(&name),
             compose: APP.compose,
-            env: Some(env.as_str()),
+            env: Some(env),
             backup_enabled: backups.backup_enabled,
             backup_enabled_at: backups.backup_enabled_at,
             backup_schedule: backups.backup_schedule,
@@ -133,15 +133,19 @@ pub async fn install(hub: &Hub, server: &Server) -> laravel::Result<Result<Agent
         })
         .await?;
 
-        Ok((service, instance))
+        Ok(Ok((service, instance)))
     })
     .await;
-    let (service, instance) = match created {
+    let created = match created {
         // Another request put it there since the check above...
         Err(error) if db::is_unique_violation(&error) => {
             return Ok(Err(format!("{} already has T3 Code.", server.name)));
         }
         created => created?,
+    };
+    let (service, instance) = match created {
+        Ok(created) => created,
+        Err(reason) => return Ok(Err(reason)),
     };
 
     deploys::start(&service, Action::Deploy, hub.clone()).await?;

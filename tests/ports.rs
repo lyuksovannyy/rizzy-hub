@@ -1755,6 +1755,54 @@ async fn a_lan_name_no_push_has_opened_yet_takes_no_port_of_a_service(_app: Appl
     Ok(())
 }
 
+/// Both rows are older than the rule that keeps two services off one port.
+#[laravel::test]
+async fn who_has_a_port_on_one_address_leaves_its_holder_the_others(_app: Application) -> laravel::Result<()> {
+    home("addresses").await?;
+    stopped("Blog", &publishing("0.0.0.0:8080:80")).await?;
+    let notes = service("Notes", &publishing("127.0.0.1:8080:80")).await?;
+    let garden = service("Garden", "").await?;
+    let refusals = async |service: &Service, port: &str| {
+        let mut service = service.clone();
+        service.compose = publishing(port);
+        proxy_ports::refusals(&service, &service.stack()?).await
+    };
+    assert!(refusals(&garden, "8080:80").await?[0].starts_with(STOPPED));
+
+    did(&notes, "deploy", "succeeded").await?;
+    assert!(refusals(&garden, "8080:80").await?[0].starts_with(STOPPED));
+    assert!(refusals(&garden, "127.0.0.1:8080:80").await?[0].starts_with("Port 8080 on home belongs to Notes."));
+    assert!(refusals(&notes, "127.0.0.1:8080:80").await?.is_empty(), "its own");
+    assert!(
+        refusals(&notes, "8080:80").await?[0].starts_with(STOPPED),
+        "it never had that one"
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_stopped_service_saved_on_one_address_frees_the_others(_app: Application) -> laravel::Result<()> {
+    home("narrower").await?;
+    let mut wide = stopped("Wide", &publishing("0.0.0.0:8500:80")).await?;
+    let other = service("Other", "").await?;
+    let refusals = async |port: &str| {
+        let mut other = other.clone();
+        other.compose = publishing(port);
+        proxy_ports::refusals(&other, &other.stack()?).await
+    };
+
+    assert_eq!(refusals("8500:80").await?.len(), 1);
+    update!(wide {
+        compose: publishing("127.0.0.1:8500:80")
+    })
+    .await?;
+    assert!(refusals("8500:80").await?.is_empty());
+    assert_eq!(refusals("127.0.0.1:8500:80").await?.len(), 1);
+
+    Ok(())
+}
+
 /// The history keeps ten deploys, and the hub reads who has a port from it.
 #[laravel::test]
 async fn a_port_is_still_held_after_ten_refused_deploys(_app: Application) -> laravel::Result<()> {
@@ -1785,6 +1833,35 @@ async fn a_port_is_still_held_after_ten_refused_deploys(_app: Application) -> la
     })
     .await?;
     assert!(is_free(&notes, 8080).await?, "it is known to be stopped");
+
+    Ok(())
+}
+
+/// One that failed keeps its port like one that runs, but never against one that runs.
+#[laravel::test(app = wiki::hub)]
+async fn a_running_service_comes_before_one_that_failed_later(app: Application) -> laravel::Result<()> {
+    home("failed-later").await?;
+    let notes = installed(&app, "Notes", "8080:80").await?;
+    assert_eq!(notes.deploy().await?.status, "succeeded");
+    let blog = installed(&app, "Blog", "8081:80").await?;
+    let mut later = blog.deploy().await?;
+    assert_eq!(later.status, "succeeded");
+    // As if the hub had taken the port for both, which it did before it refused that.
+    let same = later.compose.clone().unwrap().replace("8081:", "8080:");
+    update!(later { compose: Some(same) }).await?;
+    blog.image("web");
+    blog.put("fail", "^start");
+    let failed = blog.deploy().await?;
+    assert_eq!(
+        (failed.status.as_str(), failed.changed),
+        ("failed", Some(true)),
+        "neither the new nor the old one started: {failed:?}"
+    );
+
+    notes.image("web");
+    let good = notes.deploy().await?;
+    assert_eq!(good.status, "succeeded", "{good:?}");
+    assert!(!log(&good).contains("belongs to"), "{good:?}");
 
     Ok(())
 }

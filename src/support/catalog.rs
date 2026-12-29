@@ -15,7 +15,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::models::{AppInstall, InstallRole, S3Destination, Server, Service, ServiceDomain};
-use crate::support::proxy_ports;
+use crate::support::proxy_ports::Free;
 
 /// How many copies of an app there may be, and where.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -589,36 +589,44 @@ impl App {
 /// Picks the address and ports for an app on `server_id` (`None` = the hub's machine, whose
 /// row, if it was added, is `machine`). Remote apps listen only on the server's WireGuard
 /// address, which is where the proxy reaches them. So do apps on the hub's own machine once it
-/// joined the network; until then they listen on every interface.
+/// joined the network; until then they listen on every interface. `Err` says why there is no place.
+/// Asked in the install's turn, or two installs at once would get the same port.
 pub async fn place(
     app: &App,
     server_id: Option<u64>,
     machine: Option<&Server>,
     hostname: Option<&str>,
-) -> laravel::Result<Option<Placement>> {
+) -> laravel::Result<Result<Placement, String>> {
     let wireguard_ip = machine.and_then(Server::wireguard_ip);
     let (bind_ip, address) = match (server_id, wireguard_ip) {
         (Some(_), Some(ip)) => (ip.to_string(), ip.to_string()),
-        (Some(_), None) => return Ok(None),
+        (Some(_), None) => {
+            let name = machine.map_or("That server", |machine| machine.name.as_str());
+            return Ok(Err(format!(
+                "{name} has no WireGuard address yet. Join it to the network first."
+            )));
+        }
         (None, Some(ip)) => (ip.to_string(), ip.to_string()),
         (None, None) => ("0.0.0.0".to_owned(), hub_host()),
     };
 
-    let mut taken = Box::pin(proxy_ports::taken(server_id)).await?;
-    let mut claim = |wanted: u16| {
-        let port = proxy_ports::free_from(wanted, &taken);
-        taken.insert(port);
-        port
+    let mut free = Free::on(server_id).await?;
+    let mut claim = || -> Result<(u16, Vec<u16>), String> {
+        let web_port = free.take(app.web.default)?;
+        let extra_ports = app.extra_ports.iter().map(|port| free.take(port.default));
+        Ok((web_port, extra_ports.collect::<Result<_, _>>()?))
     };
-    let web_port = claim(app.web.default);
-    let extra_ports = app.extra_ports.iter().map(|port| claim(port.default)).collect();
+    let (web_port, extra_ports) = match claim() {
+        Ok(ports) => ports,
+        Err(reason) => return Ok(Err(reason)),
+    };
 
     let url = match hostname {
         Some(host) => format!("https://{host}/"),
         None => format!("http://{address}:{web_port}/"),
     };
 
-    Ok(Some(Placement {
+    Ok(Ok(Placement {
         bind_ip,
         web_port,
         extra_ports,
@@ -627,11 +635,10 @@ pub async fn place(
     }))
 }
 
-/// The first port at or above `wanted` that nobody on the machine has or wants yet.
-pub async fn free_port(server_id: Option<u64>, wanted: u16) -> laravel::Result<u16> {
-    let taken = Box::pin(proxy_ports::taken(server_id)).await?;
-
-    Ok(proxy_ports::free_from(wanted, &taken))
+/// The first port at or above `wanted` that nobody on the machine has or wants yet. `Err` says that
+/// there is none.
+pub async fn free_port(server_id: Option<u64>, wanted: u16) -> laravel::Result<Result<u16, String>> {
+    Ok(Free::on(server_id).await?.take(wanted))
 }
 
 /// Brings a catalog install in line before its deploy: one placed before its machine joined

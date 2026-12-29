@@ -704,7 +704,10 @@ async fn a_port_has_one_holder_on_a_machine(app: Application) -> laravel::Result
     proxies::sync(&hub(&app), &mut home).await?.unwrap();
     assert!(at_home.routes().contains("address: 10.213.7.2:5432/tcp"));
     assert_eq!(refusals().await?, [refusal]);
-    assert_eq!(databases::free_port(Engine::Postgres, service.server_id).await?, 5433);
+    assert_eq!(
+        databases::free_port(Engine::Postgres, service.server_id).await?,
+        Ok(5433)
+    );
 
     // One that was there first keeps it, stopped or not.
     was_deployed(&service, publishing).await?;

@@ -16,8 +16,9 @@ use crate::events::OperationKind;
 use crate::models::{Database, DatabaseBackup, Server, Service};
 use crate::support::backup_identity::Running;
 use crate::support::operations::{self, BEAT, CUT_OFF};
+use crate::support::proxy_ports::Free;
 use crate::support::registry::Reference;
-use crate::support::{backups, database_backups, deploys, proxy_ports};
+use crate::support::{backups, database_backups, deploys};
 
 /// How long a freshly started engine gets to initialise before a restore gives up on it.
 const START_TIMEOUT: Duration = Duration::from_secs(180);
@@ -143,11 +144,10 @@ pub async fn links(service: &Service) -> laravel::Result<Links> {
     Ok(links)
 }
 
-/// The first free port at or above the engine's own on a server, for the WireGuard listener.
-pub async fn free_port(engine: Engine, server_id: Option<u64>) -> laravel::Result<i64> {
-    let taken = Box::pin(proxy_ports::taken(server_id)).await?;
-
-    Ok(i64::from(proxy_ports::free_from(engine.port(), &taken)))
+/// The first free port at or above the engine's own on a server, for the WireGuard listener. `Err` says
+/// that there is none.
+pub async fn free_port(engine: Engine, server_id: Option<u64>) -> laravel::Result<Result<i64, String>> {
+    Ok(Free::on(server_id).await?.take(engine.port()).map(i64::from))
 }
 
 pub fn is_busy(database: &Database) -> bool {
@@ -302,7 +302,9 @@ async fn execute(
         && database.port == 0
         && database.is_managed()
     {
-        let port = free_port(engine, database.server_id).await.map_err(|e| e.to_string())?;
+        let port = free_port(engine, database.server_id)
+            .await
+            .map_err(|e| e.to_string())??;
         update!(row.clone() { port }).await.map_err(|e| e.to_string())?;
         database.port = port;
     }

@@ -88,7 +88,7 @@ async fn an_app_avoids_the_port_of_a_database_and_of_a_stopped_service(_app: App
     })
     .await?;
     let free = async || app::support::catalog::free_port(Some(nas.id), 3000).await;
-    assert_eq!(free().await?, 3000);
+    assert_eq!(free().await?, Ok(3000));
 
     let ran = "services:\n  web:\n    image: x\n    ports: ['3000:80']\n";
     for (action, compose) in [("deploy", Some(ran)), ("stop", None)] {
@@ -101,7 +101,7 @@ async fn an_app_avoids_the_port_of_a_database_and_of_a_stopped_service(_app: App
         })
         .await?;
     }
-    assert_eq!(free().await?, 3001);
+    assert_eq!(free().await?, Ok(3001));
     create!(Database {
         project: &project,
         server_id: Some(nas.id),
@@ -111,11 +111,56 @@ async fn an_app_avoids_the_port_of_a_database_and_of_a_stopped_service(_app: App
         port: 3001,
     })
     .await?;
-    assert_eq!(free().await?, 3002);
+    assert_eq!(free().await?, Ok(3002));
 
     let forgejo = app::support::catalog::find("forgejo").expect("in the catalog");
     let placed = app::support::catalog::place(forgejo, Some(nas.id), Some(&nas), None).await?;
     assert_eq!(placed.expect("a place").web_port, 3002);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_app_gets_a_port_its_server_can_open_or_is_not_installed(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let mut nas = server("nas", Some("10.213.7.3")).await?;
+    let report = json!({ "checks": [], "port_start": 4096 });
+    update!(nas {
+        preflight: Some(report.to_string())
+    })
+    .await?;
+    let install = async || {
+        app.post("/apps/forgejo/installs")
+            .with_cookies_from(&session)
+            .from("/apps/forgejo")
+            .form([("server", nas.uuid.to_string())])
+            .await
+    };
+    let project = create!(Project { name: "Lab" }).await?;
+    let mut shop = create!(Service {
+        project: &project,
+        server_id: Some(nas.id),
+        name: "Shop",
+        app_name: "shop-abc123",
+        compose: "services:\n  web:\n    image: x\n    ports: ['4000-65535:4000-65535']\n",
+    })
+    .await?;
+
+    install().await.assert_invalid_messages(&[(
+        "server",
+        "No port from 4096 up is free on nas. Change one of a service there first.",
+    )]);
+    assert_eq!(Service::query().count().await?, 1);
+    assert_eq!(AppInstall::query().count().await?, 0);
+
+    update!(shop { compose: "" }).await?;
+    install().await.assert_redirect().assert_valid(&[]);
+    let service = Service::query()
+        .filter(Service::name.eq("Forgejo"))
+        .first_or_fail()
+        .await?;
+    let port = service.variables()["PORT"].parse::<u16>().unwrap();
+    assert!(port >= 4096, "{port}");
 
     Ok(())
 }

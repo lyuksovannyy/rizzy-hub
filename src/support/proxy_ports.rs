@@ -135,31 +135,51 @@ pub async fn finding_for_listener(
         .judge_listener(protocol, port, binds))
 }
 
-/// Every port of a machine that is taken or wished for: by its services, databases and names, by what
-/// the hub runs there, and in the saved files. For choosing a free one.
-pub async fn taken(server_id: Option<u64>) -> laravel::Result<BTreeSet<u16>> {
-    let site = Site::read(Server::machine(server_id).await?, server_id, None).await?;
-    let itself = site.itself.iter().chain(&site.hub).map(|held| held.claim);
-    let holders = site
-        .tenants
-        .iter()
-        .flat_map(|tenant| &tenant.claims)
-        .chain(site.databases.iter().map(|(_, claim)| claim))
-        .chain(site.names.iter().map(|name| &name.claim))
-        .chain(&site.garages)
-        .copied();
-
-    Ok(itself
-        .chain(holders)
-        .chain(site.wishes)
-        .flat_map(Claim::ports)
-        .collect())
+/// The ports of a machine that nobody has or wants: neither its services, databases and names nor what
+/// the hub runs there, nor any saved file. For choosing one.
+pub struct Free {
+    machine: String,
+    taken: BTreeSet<u16>,
+    /// The first one its engine is known to open.
+    lowest: u16,
 }
 
-/// The first port from `wanted` on that isn't among `taken`. `wanted` itself when none is left, for the
-/// engine to refuse.
-pub fn free_from(wanted: u16, taken: &BTreeSet<u16>) -> u16 {
-    (wanted..=u16::MAX).find(|port| !taken.contains(port)).unwrap_or(wanted)
+impl Free {
+    pub async fn on(server_id: Option<u64>) -> laravel::Result<Self> {
+        let site = Box::pin(Site::read(Server::machine(server_id).await?, server_id, None)).await?;
+        let itself = site.itself.iter().chain(&site.hub).map(|held| held.claim);
+        let holders = site
+            .tenants
+            .iter()
+            .flat_map(|tenant| &tenant.claims)
+            .chain(site.databases.iter().map(|(_, claim)| claim))
+            .chain(site.names.iter().map(|name| &name.claim))
+            .chain(&site.garages)
+            .chain(&site.wishes)
+            .copied();
+
+        Ok(Self {
+            machine: site.machine_name(),
+            taken: itself.chain(holders).flat_map(Claim::ports).collect(),
+            lowest: site.limit().refused,
+        })
+    }
+
+    /// The first one from `wanted` on, which is taken from here on. `Err` says that there is none.
+    pub fn take(&mut self, wanted: u16) -> Result<u16, String> {
+        let from = wanted.max(self.lowest);
+        let port = (from..=u16::MAX)
+            .find(|port| !self.taken.contains(port))
+            .ok_or_else(|| {
+                format!(
+                    "No port from {from} up is free on {}. Change one of a service there first.",
+                    self.machine
+                )
+            })?;
+        self.taken.insert(port);
+
+        Ok(port)
+    }
 }
 
 /// Ports a service or a database of a machine holds on its WireGuard address.
@@ -228,6 +248,15 @@ impl At {
             _ => true,
         }
     }
+
+    /// Whether whoever listens here has all of `other` as well.
+    fn covers(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Everywhere, _) => true,
+            (Self::One(one), _) if one.is_unspecified() => other != Self::Everywhere && self.meets(other),
+            _ => self == other,
+        }
+    }
 }
 
 impl From<IpAddr> for At {
@@ -268,12 +297,17 @@ impl Claim {
         self.first..=self.last
     }
 
-    /// The part of it that `other` is in the way of.
+    /// The part of it that `other` is in the way of: the ports both have, where both have them.
     fn shared_with(self, other: &Self) -> Option<Self> {
         let (first, last) = (self.first.max(other.first), self.last.min(other.last));
         let meets = self.protocol == other.protocol && self.at.meets(other.at) && first <= last;
 
-        meets.then_some(Self { first, last, ..self })
+        meets.then_some(Self {
+            at: if self.at.covers(other.at) { other.at } else { self.at },
+            first,
+            last,
+            ..self
+        })
     }
 
     fn meets(self, other: &Self) -> bool {
@@ -297,10 +331,15 @@ impl Claim {
     }
 }
 
-/// What `claims` leave of `of`.
+/// What `claims` leave of `of`. One that has a port on some of its addresses alone leaves it all of them.
 fn left_of(of: Vec<Claim>, claims: &[Claim]) -> Vec<Claim> {
     claims.iter().fold(of, |left, claim| {
-        left.into_iter().flat_map(|part| part.without(claim)).collect()
+        left.into_iter()
+            .flat_map(|part| match claim.at.covers(part.at) {
+                true => part.without(claim),
+                false => vec![part],
+            })
+            .collect()
     })
 }
 
@@ -331,11 +370,23 @@ struct Held {
     by: Holder,
     /// Not for what the hub only takes to be so.
     sure: bool,
+    /// What of it the asking service has, because it comes before this holder.
+    yields: Vec<Claim>,
 }
 
 impl Held {
     fn sure(by: Holder, claim: Claim) -> Self {
-        Self { claim, by, sure: true }
+        Self {
+            claim,
+            by,
+            sure: true,
+            yields: Vec::new(),
+        }
+    }
+
+    /// Whether it is in the way of `one`, which is a single port.
+    fn is_in_the_way_of(&self, one: &Claim) -> bool {
+        self.claim.meets(one) && !self.yields.iter().any(|own| own.at.covers(one.at) && own.meets(one))
     }
 }
 
@@ -422,7 +473,10 @@ impl Site {
             itself,
             hub: match placement {
                 Some(_) => Vec::new(),
-                None => hub_itself(server.as_ref()),
+                None => {
+                    let report = server.as_ref().and_then(Server::preflight_report);
+                    hub_itself(&report.map(|report| report.hub_listens).unwrap_or_default())
+                }
             },
             garages,
             tenants,
@@ -458,6 +512,29 @@ impl Site {
                 (tenant, own)
             })
             .collect()
+    }
+
+    fn machine_name(&self) -> String {
+        let server = self.server.as_ref();
+
+        server.map_or_else(|| "this machine".to_owned(), |server| server.name.clone())
+    }
+
+    fn runtime(&self) -> Runtime {
+        self.server.as_ref().map(Server::runtime_kind).unwrap_or_default()
+    }
+
+    fn limit(&self) -> Limit {
+        let opened = self.itself.iter().filter(|held| held.by != Holder::WireGuard);
+        let lowest = opened.map(|held| held.claim.first).min().unwrap_or(WEB[0]);
+        let report = self.server.as_ref().and_then(Server::preflight_report);
+
+        Limit::of(
+            self.runtime(),
+            report.and_then(|report| report.port_start),
+            self.proxy.as_ref().map(|proxy| proxy.status == "running"),
+            lowest,
+        )
     }
 
     /// The oldest name on each port that nobody publishes: it has the port.
@@ -500,19 +577,15 @@ async fn held_by_proxy(proxy: &Proxy, server: &Server, published: &[Claim]) -> l
 }
 
 /// Where the hub listens on its own machine: as the last check read it, else as it is installed.
-fn hub_itself(server: Option<&Server>) -> Vec<Held> {
-    let listens = server
-        .and_then(Server::preflight_report)
-        .map(|report| report.hub_listens)
-        .unwrap_or_default();
+fn hub_itself(listens: &[String]) -> Vec<Held> {
     let known: Vec<Held> = listens
         .iter()
         .filter_map(|at| at.parse::<SocketAddr>().ok())
         .map(|at| {
-            // `podman port` writes 0.0.0.0 for a port of both families too.
-            let place = match at.ip().is_unspecified() {
-                true => At::Everywhere,
-                false => At::One(at.ip()),
+            // `podman port` writes 0.0.0.0 for a port of both families too, and [::] for IPv6 alone.
+            let place = match at.ip() {
+                IpAddr::V4(Ipv4Addr::UNSPECIFIED) => At::Everywhere,
+                address => At::One(address),
             };
             Held::sure(Holder::Hub, Claim::one(Protocol::Tcp, place, at.port()))
         })
@@ -526,6 +599,7 @@ fn hub_itself(server: Option<&Server>) -> Vec<Held> {
         claim: Claim::one(Protocol::Tcp, At::One(address.into()), port),
         by: Holder::Hub,
         sure: false,
+        yields: Vec::new(),
     }]
 }
 
@@ -754,7 +828,7 @@ struct Machine {
     asker: String,
     proven: Vec<(String, Claim)>,
     rest: Option<Rest>,
-    /// Names of others that lead to ports the asking service holds.
+    /// Names of others, which open the asking service where it publishes the port they lead to.
     led: Vec<Name>,
     /// Where all names of others lead.
     names: Vec<Claim>,
@@ -788,7 +862,8 @@ impl Machine {
         let id = asker.map(|service| service.id);
         let is_asker = |tenant: &Tenant| Some(tenant.id) == id && !is_listening;
         let settled = site.settled();
-        let own = settled.iter().find(|(tenant, _)| is_asker(tenant));
+        let place = settled.iter().position(|(tenant, _)| is_asker(tenant));
+        let own = place.map(|place| &settled[place]);
 
         let garages = site.garages.iter().filter(|claim| {
             let services = site.tenants.iter().flat_map(|tenant| &tenant.claims);
@@ -796,8 +871,9 @@ impl Machine {
         });
         let services = settled
             .iter()
-            .filter(|(tenant, _)| !is_asker(tenant))
-            .flat_map(|(tenant, claims)| {
+            .enumerate()
+            .filter(|(at, _)| Some(*at) != place)
+            .flat_map(|(at, (tenant, claims))| {
                 let names = site
                     .names
                     .iter()
@@ -807,7 +883,11 @@ impl Machine {
                     rest: tenant.rest,
                     names: names.map(|name| (name.hostname.clone(), name.claim)).collect(),
                 };
-                claims.iter().map(move |claim| Held::sure(by.clone(), *claim))
+                let yields = own.filter(|_| place < Some(at)).map(|(_, own)| own.clone());
+                claims.iter().map(move |claim| Held {
+                    yields: yields.clone().unwrap_or_default(),
+                    ..Held::sure(by.clone(), *claim)
+                })
             });
         let databases = site
             .databases
@@ -836,27 +916,16 @@ impl Machine {
             .collect();
 
         let of_others = || site.names.iter().filter(|name| Some(name.service_id) != id);
-        let led = of_others()
-            .filter(|name| own.is_some_and(|(_, claims)| claims.iter().any(|claim| claim.meets(&name.claim))));
-        let server = site.server.as_ref();
-        let runtime = server.map(Server::runtime_kind).unwrap_or_default();
-        let lowest = site.itself.iter().filter(|held| held.by != Holder::WireGuard);
-        let lowest = lowest.map(|held| held.claim.first).min().unwrap_or(WEB[0]);
+        // A database that has the port as well is what they open.
+        let led = of_others().filter(|name| !site.databases.iter().any(|(_, claim)| claim.meets(&name.claim)));
 
         Self {
-            name: server.map_or_else(|| "this machine".to_owned(), |server| server.name.clone()),
-            is_server: server.is_some(),
-            runtime,
-            wireguard: server.and_then(Server::wireguard_ip),
+            name: site.machine_name(),
+            is_server: site.server.is_some(),
+            runtime: site.runtime(),
+            wireguard: site.server.as_ref().and_then(Server::wireguard_ip),
             held,
-            limit: Limit::of(
-                runtime,
-                server
-                    .and_then(Server::preflight_report)
-                    .and_then(|report| report.port_start),
-                site.proxy.as_ref().map(|proxy| proxy.status == "running"),
-                lowest,
-            ),
+            limit: site.limit(),
             asker: asker.map(|service| service.name.clone()).unwrap_or_default(),
             proven: own.map(|(tenant, _)| tenant.ran.clone()).unwrap_or_default(),
             rest: own.map(|(tenant, _)| tenant.rest),
@@ -981,7 +1050,7 @@ impl Machine {
             let one = Claim::one(claim.protocol, claim.at, port);
             let first = in_the_way
                 .iter()
-                .find(|held| held.claim.meets(&one) && self.severity_of(held, &one) == severity);
+                .find(|held| held.is_in_the_way_of(&one) && self.severity_of(held, &one) == severity);
             if let Some(held) = first.filter(|held| !named.contains(&&held.by)) {
                 named.push(&held.by);
                 taken.push(Said::new(port, self.sentence(held, &one)));
@@ -1005,11 +1074,12 @@ impl Machine {
         }
     }
 
-    /// Whether the asking service's last good deploy published this port on the same address.
+    /// Whether the asking service's last good deploy published this port on the same address, or on every
+    /// one. A single address proves nothing about all of them.
     fn is_proven(&self, wanted: &Claim) -> bool {
         self.proven
             .iter()
-            .any(|(_, ran)| ran.at == wanted.at && ran.meets(wanted))
+            .any(|(_, ran)| ran.at.covers(wanted.at) && ran.meets(wanted))
     }
 
     fn sentence(&self, held: &Held, wanted: &Claim) -> String {
@@ -1075,14 +1145,14 @@ impl Machine {
             }
             let clash = shared
                 .ports()
-                .find(|port| !is_same || !self.is_one_port(&above.mapping, &entry.mapping, *port));
+                .filter(|port| !is_same || !self.is_one_port(&above.mapping, &entry.mapping, *port))
+                .find(|port| {
+                    let worked = !is_same && self.is_proven_twice(entry, above, before, *port);
+                    worked == (severity == Severity::Warning)
+                });
             let Some(port) = clash else {
                 continue;
             };
-            let worked = !is_same && self.is_proven_twice(entry, above, port);
-            if worked != (severity == Severity::Warning) {
-                continue;
-            }
             let shown = shown(shared.protocol, port);
             twice.push(Said {
                 port,
@@ -1106,19 +1176,26 @@ impl Machine {
             && one.behind(port) == other.behind(port)
     }
 
-    /// Whether the last good deploy had this port in two of its services as well: a job that has ended
-    /// gives it to the next one. Published once it proves nothing about two.
-    fn is_proven_twice(&self, one: &Entry<'_>, other: &Entry<'_>, port: u16) -> bool {
+    /// Whether the last good deploy had this port in as many of its services as well: a job that has
+    /// ended gives it to the next one. Published once it proves nothing about two, nor twice about three.
+    fn is_proven_twice(&self, one: &Entry<'_>, other: &Entry<'_>, before: &[Entry<'_>], port: u16) -> bool {
+        let wanted = |entry: &Entry<'_>| Claim::one(entry.claim.protocol, entry.claim.at, port);
         let publishers = |entry: &Entry<'_>| -> BTreeSet<&str> {
-            let wanted = Claim::one(entry.claim.protocol, entry.claim.at, port);
+            let wanted = wanted(entry);
             let ran = self.proven.iter();
             ran.filter(|(_, ran)| ran.at == wanted.at && ran.meets(&wanted))
                 .map(|(service, _)| service.as_str())
                 .collect()
         };
         let (ones, others) = (publishers(one), publishers(other));
+        let all = before.iter().filter(|above| above.claim.meets(&wanted(one)));
+        let (mut now, mut then) = (BTreeSet::from([one.service]), ones.clone());
+        for above in all {
+            now.insert(above.service);
+            then.extend(publishers(above));
+        }
 
-        ones.iter().any(|one| others.iter().any(|other| one != other))
+        ones.iter().any(|one| others.iter().any(|other| one != other)) && then.len() >= now.len()
     }
 
     fn needs_root(&self, claim: &Claim, severity: Severity) -> Option<Said> {
@@ -1166,24 +1243,38 @@ impl Machine {
         ))
     }
 
-    /// Names of other services that lead to a port this one holds: they open it, without whatever stands
-    /// in front of its own names.
+    /// Names of other services that lead to a port this one publishes: they open it, without whatever
+    /// stands in front of its own names. Those of one service on one port are said together.
     fn names_led_to(&self, entry: &Entry<'_>) -> Vec<Said> {
-        self.led
-            .iter()
-            .filter(|name| name.claim.meets(&entry.claim))
-            .map(|name| {
+        let mut led: Vec<(&Name, Vec<&str>)> = Vec::new();
+        for name in self.led.iter().filter(|name| name.claim.meets(&entry.claim)) {
+            let is_alike = |(first, _): &&mut (&Name, Vec<&str>)| {
+                (first.service_id, first.managed, first.claim) == (name.service_id, name.managed, name.claim)
+            };
+            match led.iter_mut().find(is_alike) {
+                Some((_, hostnames)) if hostnames.contains(&name.hostname.as_str()) => {}
+                Some((_, hostnames)) => hostnames.push(&name.hostname),
+                None => led.push((name, vec![&name.hostname])),
+            }
+        }
+
+        led.into_iter()
+            .map(|(name, hostnames)| {
                 let (port, asker, service) = (name.claim.first, &self.asker, &name.service);
+                let (names, lead, they_open) = match hostnames[..] {
+                    [one] => (one.to_owned(), "leads", "the name opens"),
+                    [one, other] => (format!("{one} and {other}"), "lead", "the names open"),
+                    _ => (format!("{} names", hostnames.len()), "lead", "the names open"),
+                };
                 // The hub's own name follows what its service publishes, and only there.
                 let way_out = match name.managed {
-                    true => format!("Until {service} is deployed with another port, the name opens {asker}."),
-                    false => format!("Change that port, or the name opens {asker}."),
+                    true => format!("Until {service} is deployed with another port, {they_open} {asker}."),
+                    false => format!("Change that port, or {they_open} {asker}."),
                 };
                 Said::new(
                     port,
                     format!(
-                        "{} of {service} leads to port {} on {}, which {asker} publishes. {way_out}",
-                        name.hostname,
+                        "{names} of {service} {lead} to port {} on {}, which {asker} publishes. {way_out}",
                         shown(name.claim.protocol, port),
                         self.name
                     ),
@@ -1734,7 +1825,28 @@ mod tests {
         let twice = |ran: &[(&str, &str)]| severities(&judged(&machine(ran, Rest::Runs), pair));
         assert_eq!(twice(&[("web", "7000:1")]), [error], "one says nothing about two");
         assert_eq!(twice(&[("web", "7000:1"), ("web", "7000:2")]), [error]);
-        assert_eq!(twice(&[("web", "7000:1"), ("job", "7000:2")]), [warning]);
+        let proven = [("web", "7000:1"), ("job", "7000:2")];
+        assert_eq!(twice(&proven), [warning]);
+
+        // Nothing about the next port, nor about a third one.
+        let range =
+            "services:\n  web: {image: x, ports: ['7000-7001:1-2']}\n  job: {image: x, ports: ['7000-7001:1-2']}\n";
+        let findings = judged(&machine(&proven, Rest::Runs), range);
+        assert_eq!(severities(&findings), [error]);
+        assert!(
+            findings[0]
+                .message
+                .starts_with("Port 7001 is published twice, by web and by job.")
+        );
+        let third = format!("{pair}  third: {{image: x, ports: ['7000:3']}}\n");
+        let findings = judged(&machine(&proven, Rest::Runs), &third);
+        assert_eq!(severities(&findings), [warning, error, error]);
+
+        // Every address includes each one, and not the other way round.
+        let wide = machine(&[("web", "0.0.0.0:5432:80")], Rest::Runs);
+        assert_eq!(wide.judge_name(5432, Protocol::Tcp).unwrap().severity, warning);
+        let narrow = machine(&[("web", "5432:80")], Rest::Runs);
+        assert_eq!(severities(&judged(&narrow, &web(&["0.0.0.0:5432:80"]))), [error]);
     }
 
     #[test]
@@ -1765,20 +1877,13 @@ mod tests {
             led: vec![name("late.lan"), name("old.lan")],
             ..vps()
         };
-        let leads = |hostname: &str| {
-            format!(
-                "{hostname} of Notes leads to port 500 on vps, which Shop publishes. \
-                 Change that port, or the name opens Shop."
-            )
-        };
         assert_eq!(
             said(&led, &["500:80"]),
             [
                 "Port 500 on vps may need root: Podman usually opens ports from 1024 up only. \
-                 Check the server, then the hub knows."
-                    .to_owned(),
-                leads("late.lan"),
-                leads("old.lan"),
+                 Check the server, then the hub knows.",
+                "late.lan and old.lan of Notes lead to port 500 on vps, which Shop publishes. \
+                 Change that port, or the names open Shop.",
             ]
         );
     }
@@ -1888,7 +1993,88 @@ mod tests {
 
     #[test]
     fn a_free_port_is_looked_for_up_to_the_last_one() {
-        assert_eq!(free_from(8080, &BTreeSet::from([8080, 8081, 8083])), 8082);
-        assert_eq!(free_from(65534, &BTreeSet::from([65534, 65535])), 65534);
+        let mut free = Free {
+            machine: "vps".into(),
+            taken: BTreeSet::from([8080, 8081, 8083, 65534, 65535]),
+            lowest: 4096,
+        };
+        assert_eq!(free.take(8080), Ok(8082));
+        assert_eq!(free.take(8080), Ok(8084), "nobody gets one twice");
+        assert_eq!(free.take(3000), Ok(4096), "nor one the engine won't open");
+        assert_eq!(
+            free.take(65534).unwrap_err(),
+            "No port from 65534 up is free on vps. Change one of a service there first."
+        );
+    }
+
+    #[test]
+    fn what_two_have_in_common_is_the_narrower_of_their_addresses() {
+        let claim = |port: &str| Mapping::parse(port).unwrap().claim(Some(WIREGUARD)).unwrap();
+        for (wide, narrow) in [
+            ("0.0.0.0:8080:80", "127.0.0.1:8080:80"),
+            ("[::]:8080:80", "[::1]:8080:80"),
+            ("0.0.0.0:8080:80", "8080:80"),
+        ] {
+            let shared = Some(claim(narrow));
+            assert_eq!(claim(wide).shared_with(&claim(narrow)), shared, "{wide}");
+            assert_eq!(claim(narrow).shared_with(&claim(wide)), shared, "{narrow}");
+        }
+        let everywhere = tcp(At::Everywhere, 8080);
+        assert_eq!(
+            everywhere.shared_with(&claim("[::]:8080:80")),
+            Some(claim("[::]:8080:80"))
+        );
+        assert_eq!(
+            claim("0.0.0.0:8080:80").shared_with(&everywhere),
+            Some(claim("0.0.0.0:8080:80"))
+        );
+    }
+
+    #[test]
+    fn the_hub_on_ipv6_alone_leaves_ipv4_to_others() {
+        let on = |listens: &str| Machine {
+            held: hub_itself(&[listens.to_owned()]),
+            ..vps()
+        };
+        let refused = |machine: &Machine, port: &str| !said(machine, &[port]).is_empty();
+
+        assert!(!refused(&on("[::]:8000"), "127.0.0.1:8000:80"));
+        assert!(refused(&on("[::]:8000"), "[::1]:8000:80"));
+        for port in ["127.0.0.1:8000:80", "[::1]:8000:80"] {
+            assert!(refused(&on("0.0.0.0:8000"), port), "{port}");
+        }
+    }
+
+    #[test]
+    fn the_names_of_one_service_on_one_port_are_said_together() {
+        let name = |service_id: u64, hostname: &str, managed: bool| Name {
+            service_id,
+            service: if service_id == 2 { "Notes" } else { "Wiki" }.into(),
+            hostname: hostname.into(),
+            managed,
+            claim: tcp(ON_WIREGUARD, 8095),
+        };
+        let machine = Machine {
+            led: vec![
+                name(2, "a.lan", false),
+                name(3, "wiki.lan", false),
+                name(2, "b.lan", false),
+                name(2, "c.lan", false),
+                name(2, "lab-notes-abc.internal", true),
+            ],
+            ..vps()
+        };
+
+        assert_eq!(
+            said(&machine, &["8095:80"]),
+            [
+                "3 names of Notes lead to port 8095 on vps, which Shop publishes. \
+                 Change that port, or the names open Shop.",
+                "wiki.lan of Wiki leads to port 8095 on vps, which Shop publishes. \
+                 Change that port, or the name opens Shop.",
+                "lab-notes-abc.internal of Notes leads to port 8095 on vps, which Shop publishes. \
+                 Until Notes is deployed with another port, the name opens Shop.",
+            ]
+        );
     }
 }

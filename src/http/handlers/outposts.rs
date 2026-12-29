@@ -88,11 +88,13 @@ pub async fn store(hub: Section<Hub>, service: Service, Valid(form): Valid<NewOu
 
 async fn create(core: &Service, server: &Server) -> laravel::Result<Service> {
     let server_id = server.placement();
-    let Some(placement) = catalog::place(&OUTPOST, server_id, Some(server), None).await? else {
-        invalid!(servers => format!("{} has no WireGuard address yet.", server.name));
-    };
 
-    db::transaction(async |_| {
+    db::transaction_with_attempts(catalog::INSTALL_ATTEMPTS, async |_| {
+        catalog::take_turn().await?;
+        let placement = match catalog::place(&OUTPOST, server_id, Some(server), None).await? {
+            Ok(placement) => placement,
+            Err(reason) => invalid!(servers => reason),
+        };
         let project = app_installs::apps_project().await?;
         let name = app_installs::unique_name(&project, &format!("Outpost on {}", server.name)).await?;
         let service = create!(Service {
