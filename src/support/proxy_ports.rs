@@ -575,13 +575,17 @@ async fn tenants(services: &[Service], address: Option<Ipv4Addr>) -> laravel::Re
         let Some(last) = last_deployed(service).await? else {
             continue;
         };
-        let ran = match &last.compose {
-            Some(compose) => {
-                let env = last.env.as_deref().map(String::as_str).unwrap_or_default();
+        let file = match &last.compose {
+            Some(compose) => Some((compose, &last.env)),
+            // From before the hub kept it.
+            None => last.presumed_compose.as_ref().map(|file| (file, &last.presumed_env)),
+        };
+        let ran = match file {
+            Some((compose, env)) => {
+                let env = env.as_deref().map(String::as_str).unwrap_or_default();
                 let stack = links.stack_from(service, compose, parse_env(env)).ok();
                 stack.map(|stack| published_in(&stack, address))
             }
-            // From before the hub kept it.
             None => saved.clone(),
         };
         let Some(ran) = ran else {
@@ -628,6 +632,8 @@ struct LastDeploy {
     id: u64,
     compose: Option<String>,
     env: Option<Encrypted<String>>,
+    presumed_compose: Option<String>,
+    presumed_env: Option<Encrypted<String>>,
     server_id: Option<u64>,
 }
 
@@ -635,7 +641,7 @@ struct LastDeploy {
 /// moved away and back says nothing: others may have its ports since.
 async fn last_deployed(service: &Service) -> laravel::Result<Option<LastDeploy>> {
     let last = db::table("deployments")
-        .select(["id", "compose", "env", "server_id"])
+        .select(["id", "compose", "env", "presumed_compose", "presumed_env", "server_id"])
         .filter(Deployment::service_id.eq(service.id))
         .filter(Deployment::action.eq("deploy"))
         .filter(Deployment::status.eq("succeeded"))

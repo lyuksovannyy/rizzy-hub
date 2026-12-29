@@ -11,6 +11,7 @@ use app::support::proxy_ports::{self, Severity};
 use app::support::{databases, proxies, rollbacks};
 use hub_ops::Stack;
 use hub_ops::proxy::Protocol;
+use laravel::db::{self, col};
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -1457,6 +1458,64 @@ async fn a_remote_service_from_before_the_snapshots_holds_its_port(_app: Applica
     Ok(())
 }
 
+/// Deployed before the hub kept what it deploys. The update writes down what the file says then, for the
+/// next save changes the file and not what runs.
+#[laravel::test]
+async fn a_service_from_before_the_snapshots_holds_what_it_had_when_the_hub_was_updated(
+    app: Application,
+) -> laravel::Result<()> {
+    home("presumed").await?;
+    let mut notes = service("Notes", &publishing("${PORT}:80")).await?;
+    update!(notes {
+        env: Some("PORT=8090\n")
+    })
+    .await?;
+    create!(Deployment {
+        service: &notes,
+        action: "deploy",
+        status: "succeeded",
+    })
+    .await?;
+    stopped("Blog", &publishing("8080:80")).await?;
+    let update = async || {
+        let forgotten = db::table("migrations")
+            .filter(col("migration").like("2026_12_29_600002%"))
+            .delete()
+            .await?;
+        assert_eq!(forgotten, 1);
+        app.command("migrate --force").await.assert_successful();
+        Ok::<_, laravel::Error>(())
+    };
+    update().await?;
+
+    update!(notes {
+        compose: publishing("8080:80")
+    })
+    .await?;
+    // A second run must not take the new file for the old one.
+    update().await?;
+
+    let blog = Service::query()
+        .filter(Service::name.eq("Blog"))
+        .first_or_fail()
+        .await?;
+    assert_eq!(
+        proxy_ports::refusals(&notes, &notes.stack()?).await?,
+        [format!("{STOPPED} Write 8081:80 under ports of web.")]
+    );
+    assert!(proxy_ports::refusals(&blog, &blog.stack()?).await?.is_empty());
+    let garden = service("Garden", "").await?;
+    assert_eq!(
+        against(&garden, 8090).await?.as_deref(),
+        Some("Port 8090 on home belongs to Notes.")
+    );
+    // Nobody rolls back to a guess.
+    let deployment = notes.deployments().first_or_fail().await?;
+    assert_eq!(deployment.compose, None);
+
+    Ok(())
+}
+
 /// Both engines open `[::]` for IPv6 alone, so one port may stand there and on an IPv4 address.
 #[laravel::test(app = wiki::hub)]
 async fn a_port_on_ipv4_and_on_ipv6_is_deployed(app: Application) -> laravel::Result<()> {
@@ -1472,7 +1531,10 @@ async fn a_port_on_ipv4_and_on_ipv6_is_deployed(app: Application) -> laravel::Re
 
     let blog = service("Blog", &publishing("[::]:8080:80")).await?;
     let refused = proxy_ports::refusals(&blog, &blog.stack()?).await?;
-    assert!(refused[0].starts_with("Port 8080 on home belongs to Notes."), "{refused:?}");
+    assert!(
+        refused[0].starts_with("Port 8080 on home belongs to Notes."),
+        "{refused:?}"
+    );
     publish(&wiki, "8080:80").await?;
     assert_eq!(wiki.deploy().await?.status, "succeeded");
     assert!(proxy_ports::refusals(&blog, &blog.stack()?).await?.is_empty());

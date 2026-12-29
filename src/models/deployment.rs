@@ -38,6 +38,12 @@ pub struct Deployment {
     pub compose: Option<String>,
     #[serde(skip)]
     pub env: Option<Encrypted<String>>,
+    /// On a deploy without `compose`: the file and the variables its service had when the hub began to
+    /// ask. Good enough to tell its ports, not to roll back to.
+    #[serde(skip)]
+    pub presumed_compose: Option<String>,
+    #[serde(skip)]
+    pub presumed_env: Option<Encrypted<String>>,
     pub commit: Option<String>,
     /// The repository `compose` came from. None for a file written by hand, and on a deploy with a
     /// `commit` from before the hub noted it.
