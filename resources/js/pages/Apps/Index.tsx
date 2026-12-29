@@ -105,12 +105,16 @@ export default function AppsIndex({
     };
 
     return (
-        <AppLayout title="Apps">
-            <PageHeader icon="apps" title="Apps" description="What the hub can install for you, and where it runs." />
+        <AppLayout title="Supported services">
+            <PageHeader
+                icon="apps"
+                title="Supported services"
+                description="The apps the hub can install for you, and where each one runs."
+            />
 
             <DataList
                 id="apps"
-                label="Apps"
+                label="Supported services"
                 noun={['app', 'apps']}
                 rowId={(app) => app.key}
                 columns={columns}

@@ -31,7 +31,7 @@ export const pages: Hit[] = [
     page('Home', '/', 'home', 'startpage'),
     page('Projects', '/projects', 'projects'),
     page('Deployments', '/deployments', 'clock', 'history'),
-    page('Apps', '/apps', 'apps', 'install catalog'),
+    page('Supported services', '/apps', 'apps', 'apps install catalog'),
     page('Containers', '/containers', 'containers', 'docker podman'),
     page('Images', '/images', 'images'),
     page('Volumes', '/volumes', 'volumes'),

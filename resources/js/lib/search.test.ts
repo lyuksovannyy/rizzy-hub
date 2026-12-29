@@ -18,6 +18,9 @@ test('what a thing is, where it is and what else it is called find it too', () =
     expect(titles(pages, 't3')).toEqual(['T3 Code']);
     expect(titles(pages, 'single sign')).toEqual(['Single sign-on']);
     expect(titles(pages, 'sso')).toEqual(['Single sign-on']);
+    // The catalog was called Apps.
+    expect(titles(pages, 'apps')).toEqual(['Supported services']);
+    expect(titles(pages, 'supported')).toEqual(['Supported services']);
     expect(titles(pages, '  ')).toEqual([]);
 });
 

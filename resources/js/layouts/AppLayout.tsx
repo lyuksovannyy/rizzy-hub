@@ -42,7 +42,7 @@ const nav: { href: string; label: string; icon: IconName; covers?: string[] }[] 
         covers: ['/projects', '/services', '/databases', '/deployments'],
     },
     // Single sign-on is Authentik's page, one of the apps.
-    { href: '/apps', label: 'Apps', icon: 'apps', covers: ['/apps', '/sso'] },
+    { href: '/apps', label: 'Supported services', icon: 'apps', covers: ['/apps', '/sso'] },
     {
         href: '/containers',
         label: 'Containers',

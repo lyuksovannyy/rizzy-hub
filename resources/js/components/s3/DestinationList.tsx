@@ -159,7 +159,7 @@ export default function DestinationList({
                         icon: 'delete',
                         danger: true,
                         confirm: row.garage
-                            ? `Remove ${row.name} from the hub? No more backups go there, but Garage keeps running on ${row.server?.name} and the hub can't uninstall it afterwards. To take it off the server, use Uninstall on Garage's page under Apps.${lost(row)}`
+                            ? `Remove ${row.name} from the hub? No more backups go there, but Garage keeps running on ${row.server?.name} and the hub can't uninstall it afterwards. To take it off the server, use Uninstall on Garage's page under Supported services.${lost(row)}`
                             : `Remove ${row.name} from the hub? No more backups go there. The bucket and what is in it stay where they are.${lost(row)}`,
                         onSelect: () => router.delete(`/s3/${row.uuid}`, during(row.uuid, 'removing')),
                     },
