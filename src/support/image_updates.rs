@@ -15,7 +15,7 @@ use std::ops::Range;
 use hub_ops::compose_edit;
 use hub_ops::inventory::is_anonymous;
 use hub_ops::labels::Update;
-use hub_ops::rollout::is_one_shot;
+use hub_ops::rollout::is_job;
 use hub_ops::{ContainerDetails, Engine, Image, Stack};
 use laravel::cache;
 use laravel::db::{self, Json};
@@ -475,7 +475,7 @@ impl OnMachine<'_> {
             .stack
             .services
             .iter()
-            .find(|other| !is_one_shot(self.stack, other) && self.running(&other.name).is_none());
+            .find(|other| !is_job(self.stack, other) && self.running(&other.name).is_none());
         if let Some(down) = down {
             return Some(format!(
                 "{} doesn't run, and an update needs all of the service.",

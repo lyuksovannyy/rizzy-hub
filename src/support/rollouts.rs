@@ -806,7 +806,7 @@ impl Rolling<'_> {
         {
             let name = self.stack.container_name(&service.name);
             let container = old.iter().find(|container| container.name == name);
-            if !container.is_some_and(|container| container.up) && !rollout::is_one_shot(&self.stack, service) {
+            if !container.is_some_and(|container| container.up) && !rollout::is_job(&self.stack, service) {
                 return Err(format!("{} doesn't run, so nothing was updated.", service.name).into());
             }
             let image = container

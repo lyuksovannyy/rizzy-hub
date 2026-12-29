@@ -14,7 +14,7 @@ use crate::compose::{declared_volumes, interpolate, pairs, port, scalar};
 use crate::compose_database::Refusal;
 use crate::database::is_valid_version;
 use crate::labels::{ICON_LABEL, UPDATE_LABEL, displays_in, wants_update};
-use crate::rollout::{is_one_shot, is_to_stay};
+use crate::rollout::is_job;
 use crate::{Display, Engine, Health, Stack, VolumeKind, is_valid_name, labels};
 
 /// One Compose service as its card shows it and its form edits it.
@@ -514,7 +514,7 @@ fn jobs_of(services: &Mapping, env: &BTreeMap<String, String>) -> BTreeSet<Strin
 
         read_part(part, env).is_some_and(|stack| {
             let job = stack.services.iter().find(|service| service.name == "job");
-            job.is_some_and(|job| is_one_shot(&stack, job) && !is_to_stay(&stack, job))
+            job.is_some_and(|job| is_job(&stack, job))
         })
     };
 

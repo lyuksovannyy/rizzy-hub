@@ -169,6 +169,7 @@ impl Healthcheck {
             interval: self.interval,
             timeout: self.timeout,
             retries: self.retries,
+            start_interval: self.start_interval,
         }
     }
 }
@@ -180,20 +181,25 @@ pub struct Timing {
     pub interval: Option<Duration>,
     pub timeout: Option<Duration>,
     pub retries: Option<u32>,
+    /// Between two checks during the start period, where the engine has that.
+    pub start_interval: Option<Duration>,
 }
 
 impl Timing {
     /// How long a container may take to turn healthy: its start period, then every try at
-    /// full length, capped. The engines take a zero for a number that nobody set.
+    /// full length, capped. The engines take a zero for a number that nobody set. Docker 25 to 28
+    /// makes the first check only after a start interval, also when that is longer than the start period.
     pub fn limit(&self) -> Duration {
         let set = |duration: Option<Duration>| duration.filter(|duration| !duration.is_zero());
         let interval = set(self.interval).unwrap_or(DEFAULT_INTERVAL);
         let timeout = set(self.timeout).unwrap_or(DEFAULT_TIMEOUT);
         let retries = self.retries.filter(|retries| *retries > 0).unwrap_or(DEFAULT_RETRIES);
         let tries = retries.saturating_add(1);
+        let start_period = self.start_period.unwrap_or_default();
+        let first_check = set(self.start_interval).filter(|_| !start_period.is_zero());
 
-        self.start_period
-            .unwrap_or_default()
+        start_period
+            .max(first_check.unwrap_or_default())
             .saturating_add(interval.saturating_add(timeout).saturating_mul(tries))
             .saturating_add(SLACK)
             .min(WAIT_CAP)
@@ -213,10 +219,12 @@ pub struct Check {
 #[serde(rename_all = "PascalCase", default)]
 pub(crate) struct RawCheck {
     test: Option<Vec<String>>,
-    /// Nanoseconds, like the other two.
+    /// Nanoseconds, like the others.
     interval: Option<i64>,
     timeout: Option<i64>,
     start_period: Option<i64>,
+    /// Docker's alone.
+    start_interval: Option<i64>,
     retries: Option<i64>,
 }
 
@@ -236,6 +244,7 @@ impl RawCheck {
 
         Some(Timing {
             start_period: duration(self.start_period),
+            start_interval: duration(self.start_interval),
             interval: duration(self.interval),
             timeout: duration(self.timeout),
             retries: self.retries.and_then(|retries| u32::try_from(retries).ok()),

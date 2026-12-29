@@ -58,6 +58,8 @@ pub struct Existing {
     pub restart: String,
     pub mounts: Vec<Mounted>,
     pub ports: Vec<HostPort>,
+    /// It publishes a port, also one that its engine picks, which holds none of `ports`.
+    pub publishes: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,6 +67,8 @@ pub struct Mounted {
     pub kind: MountKind,
     /// The volume's name, or the path on the machine.
     pub source: String,
+    /// The folder on the machine. Empty where the engine doesn't tell.
+    pub folder: String,
     pub target: String,
     pub writable: bool,
 }
@@ -98,10 +102,11 @@ impl HostPort {
 impl Mounted {
     fn is_shared_with(&self, other: &Self) -> bool {
         let same = match (self.kind, other.kind) {
-            (MountKind::Path, MountKind::Path) => {
-                contains(&self.source, &other.source) || contains(&other.source, &self.source)
+            // Somebody may have mounted the very folder of a volume.
+            (MountKind::Path, _) | (_, MountKind::Path) => {
+                let are_known = !self.folder.is_empty() && !other.folder.is_empty();
+                are_known && (contains(&self.folder, &other.folder) || contains(&other.folder, &self.folder))
             }
-            (MountKind::Path, _) | (_, MountKind::Path) => false,
             // A Compose file can name a volume by the ID it got when nobody named it.
             _ => self.source == other.source,
         };
@@ -145,7 +150,7 @@ impl Existing {
 
     /// `is_to_stay` for a container whose Compose file nobody has at hand.
     pub fn has_to_stay(&self) -> bool {
-        starts_again_after_any_end(&self.restart) || !self.ports.is_empty()
+        starts_again_after_any_end(&self.restart) || self.publishes
     }
 
     /// Reads what `inspect --type container` printed.
@@ -247,6 +252,7 @@ impl Existing {
         let paused = raw.state.status == "paused";
         let stopping = raw.state.status == "stopping";
         let health = raw.state.health.or(raw.state.healthcheck).unwrap_or_default();
+        let bindings = raw.host_config.port_bindings.unwrap_or_default();
 
         Self {
             id: raw.id,
@@ -268,10 +274,8 @@ impl Existing {
                 .into_iter()
                 .filter_map(Mounted::read)
                 .collect(),
-            ports: raw
-                .host_config
-                .port_bindings
-                .unwrap_or_default()
+            publishes: bindings.values().flatten().any(|bindings| !bindings.is_empty()),
+            ports: bindings
                 .into_iter()
                 .flat_map(|(inside, bindings)| {
                     let protocol = inside
@@ -293,18 +297,34 @@ impl Existing {
 }
 
 impl Mounted {
+    /// One of `StackService.mounts`. `None` for a volume without a name.
+    fn of_file(mount: &str) -> Option<Self> {
+        let mut parts = mount.splitn(3, ':');
+        let (source, target, options) = (parts.next()?, parts.next()?, parts.next());
+        let is_path = source.starts_with('/');
+
+        Some(Self {
+            kind: if is_path { MountKind::Path } else { MountKind::Volume },
+            source: source.to_owned(),
+            folder: if is_path { source.to_owned() } else { String::new() },
+            target: target.to_owned(),
+            writable: !options.is_some_and(|options| options.split(',').any(|option| option == "ro")),
+        })
+    }
+
     fn read(raw: RawMount) -> Option<Self> {
         let unnamed = raw.name.len() == 64 && raw.name.bytes().all(|byte| byte.is_ascii_hexdigit());
         let (kind, source) = match raw.kind.as_str() {
             "volume" if unnamed => (MountKind::Unnamed, raw.name),
             "volume" => (MountKind::Volume, raw.name),
-            "bind" => (MountKind::Path, raw.source),
+            "bind" => (MountKind::Path, raw.source.clone()),
             _ => return None,
         };
 
         Some(Self {
             kind,
             source,
+            folder: raw.source,
             target: raw.destination,
             writable: raw.writable,
         })
@@ -465,6 +485,30 @@ impl Rollout {
             .collect()
     }
 
+    /// The changed services whose new container can't run beside an old one that this deploy replaces
+    /// because of what they keep: one of the two writes it. By the file, so also before anything is made.
+    pub fn sharing_data(&self, stack: &Stack, old: &[Existing]) -> BTreeSet<String> {
+        let kept: BTreeSet<String> = self.unchanged.iter().map(|name| stack.container_name(name)).collect();
+        let shares = |service: &StackService| {
+            let mounts: Vec<Mounted> = service
+                .mounts
+                .iter()
+                .filter_map(|mount| Mounted::of_file(mount))
+                .collect();
+            old.iter()
+                .filter(|old| !kept.contains(&old.name))
+                .flat_map(|old| &old.mounts)
+                .any(|theirs| mounts.iter().any(|ours| ours.is_shared_with(theirs)))
+        };
+
+        stack
+            .services
+            .iter()
+            .filter(|service| self.changes(&service.name) && (writes(service) || shares(service)))
+            .map(|service| service.name.clone())
+            .collect()
+    }
+
     /// Makes the new container of a service without starting it. Until its turn comes nothing
     /// starts it, not even a reboot, where the engine lets its policy be changed then.
     pub fn create_step(&self, stack: &Stack, service: &str, can_change_restart: bool) -> Option<Step> {
@@ -544,10 +588,11 @@ impl Rollout {
             }
             start.push(start_step(&format!("Start {}", service.name), &container));
             // One that asks a service whose turn is yet to come would wait in vain for a neighbour
-            // that isn't there. The last waits see to it then.
+            // that isn't there. The last waits see to it then. One that is paused, crashes or is unwell
+            // answers nobody.
             let later_ones_answer = self.changes[place + 1..].iter().all(|later| {
                 let name = stack.container_name(&later.service);
-                !held.contains(name.as_str()) && old.iter().any(|old| old.name == name && old.running)
+                !held.contains(name.as_str()) && old.iter().any(|old| old.name == name && old.up && !old.unhealthy)
             });
             // The end of a job somebody waits for is its proof.
             let is_checked = !is_waited_for(stack, &service.name) && check_of(stack, service, made).is_some();
@@ -684,7 +729,7 @@ pub(crate) fn check_of(stack: &Stack, service: &StackService, container: Option<
         }),
         Some(Health::Disabled) => None,
         // A migration often runs the app's image, whose check asks a server the job never starts.
-        None if is_one_shot(stack, service) && !is_to_stay(stack, service) => None,
+        None if is_job(stack, service) => None,
         None => engines.map(|timing| Check {
             timing,
             from_image: true,
@@ -693,8 +738,14 @@ pub(crate) fn check_of(stack: &Stack, service: &StackService, container: Option<
 }
 
 /// Whether a service does its work once and ends.
-pub fn is_one_shot(stack: &Stack, service: &StackService) -> bool {
+fn is_one_shot(stack: &Stack, service: &StackService) -> bool {
     service.restart == "no" || is_waited_for(stack, &service.name)
+}
+
+/// Whether a service is one that is through once it has ended. A server that nothing starts again
+/// is not: when it ends it is down.
+pub fn is_job(stack: &Stack, service: &StackService) -> bool {
+    is_one_shot(stack, service) && !is_to_stay(stack, service)
 }
 
 /// Whether others start only once this service has finished.
@@ -724,12 +775,11 @@ pub fn is_to_stay(stack: &Stack, service: &StackService) -> bool {
 
 /// Whether a service can write to data that outlives its container.
 pub fn writes(service: &StackService) -> bool {
-    service.mounts.iter().any(|mount| {
-        let mut parts = mount.splitn(3, ':');
-        let (_, target, options) = (parts.next(), parts.next(), parts.next());
-
-        target.is_some() && !options.is_some_and(|options| options.split(',').any(|option| option == "ro"))
-    })
+    service
+        .mounts
+        .iter()
+        .filter_map(|mount| Mounted::of_file(mount))
+        .any(|mount| mount.writable)
 }
 
 fn has_fixed_port(service: &StackService) -> bool {
@@ -970,6 +1020,10 @@ pub(crate) mod tests {
         };
         Mounted {
             kind,
+            folder: match kind {
+                MountKind::Path => source.clone(),
+                _ => String::new(),
+            },
             source,
             target: target.to_owned(),
             writable: parts.get(2) != Some(&"ro"),
@@ -998,6 +1052,7 @@ pub(crate) mod tests {
                         restart: argument(&step.args, "--restart").unwrap().to_owned(),
                         mounts: arguments(&step.args, "--volume").map(mounted).collect(),
                         ports: arguments(&step.args, "--publish").map(host_port).collect(),
+                        publishes: arguments(&step.args, "--publish").next().is_some(),
                         fresh: true,
                         ..Existing::default()
                     };
@@ -1235,6 +1290,42 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_volume_is_the_folder_it_lies_in() {
+        let with = |mount: &str| {
+            let json = format!(r#"[{{"Id":"a1","State":{{"Status":"running"}},"Mounts":[{mount}]}}]"#);
+            Existing::parse(&json, Runtime::Podman).unwrap().remove(0)
+        };
+        let volume = |writable: bool| {
+            with(&format!(
+                r#"{{"Type":"volume","Name":"s_data","Source":"/w/s_data/_data","Destination":"/d","RW":{writable}}}"#
+            ))
+        };
+        let bind = |source: &str, writable: bool| {
+            with(&format!(
+                r#"{{"Type":"bind","Source":"{source}","Destination":"/d","RW":{writable}}}"#
+            ))
+        };
+
+        for (source, shared) in [
+            ("/w/s_data/_data", true),
+            ("/w", true),
+            ("/w/s_data/_data/base", true),
+            ("/w/s_other/_data", false),
+        ] {
+            for (ours, theirs) in [(true, true), (true, false), (false, true), (false, false)] {
+                let (volume, bind) = (volume(ours), bind(source, theirs));
+                let expected = shared && (ours || theirs);
+                assert_eq!(volume.is_in_the_way_of(&bind), expected, "{source} {ours} {theirs}");
+                assert_eq!(bind.is_in_the_way_of(&volume), expected, "{source} {ours} {theirs}");
+            }
+        }
+        // An engine that doesn't say where it lies leaves the names.
+        let nowhere = with(r#"{"Type":"volume","Name":"s_data","Destination":"/d","RW":true}"#);
+        assert!(!nowhere.is_in_the_way_of(&bind("/srv", true)));
+        assert!(nowhere.is_in_the_way_of(&volume(true)));
+    }
+
+    #[test]
     fn a_reader_beside_a_reader_stays() {
         let of = |tag: u8| format!("services: {{web: {{image: 'x:{tag}', volumes: ['data:/d:ro']}}}}{DATA}");
 
@@ -1418,7 +1509,7 @@ volumes: {data: {}}
 
         assert_eq!(waits(&[]), 0, "nothing answers for b yet");
         assert_eq!(waits(&machine.all()), 1);
-        machine.containers.get_mut("s-b").unwrap().running = false;
+        machine.containers.get_mut("s-b").unwrap().up = false;
         assert_eq!(waits(&machine.all()), 0);
     }
 
@@ -1440,6 +1531,22 @@ volumes: {data: {}}
         assert_eq!(turns(&plain, &[]), [(false, None), (true, Some(Some(PATIENCE)))]);
         let both = format!("services: {{a: {{image: x, {checked}}}, b: {{image: x, {checked}}}}}");
         assert_eq!(turns(&both, &[]), [(false, None), (true, Some(None))]);
+
+        // The first may be crashing only because the second doesn't answer.
+        type State = fn(&mut Existing);
+        let states: [State; 3] = [
+            |old| (old.up, old.paused) = (false, true),
+            |old| old.up = false,
+            |old| old.unhealthy = true,
+        ];
+        for is_down in states {
+            let mut machine = Machine::default();
+            machine.deploy(&stack(&both));
+            let neighbour = machine.containers.get_mut("s-b").unwrap();
+            is_down(neighbour);
+            assert!(neighbour.running);
+            assert!(!turns(&both, &machine.all())[0].0);
+        }
         let mut machine = Machine::default();
         machine.deploy(&stack(&both));
         assert_eq!(
@@ -1600,6 +1707,7 @@ volumes: {data: {}}
                 interval: seconds(7),
                 timeout: seconds(30),
                 retries: Some(3),
+                start_interval: None,
             })
         );
         let docker = check(r#""Healthcheck":{"Test":["CMD","ak"],"Interval":0,"StartPeriod":120000000000}"#).unwrap();
@@ -1609,6 +1717,9 @@ volumes: {data: {}}
             Duration::from_secs(120 + 4 * 60 + 30),
             "zero is not set"
         );
+        // Docker before 29 makes the first check after a start interval, however short the start period is.
+        let late = r#""Healthcheck":{"Test":["CMD","x"],"Interval":1000000000,"Timeout":1000000000,"Retries":1,"StartPeriod":10000000000,"StartInterval":120000000000}"#;
+        assert_eq!(check(late).unwrap().limit(), Duration::from_secs(120 + 4 + 30));
         for none in [
             r#""Healthcheck":{"Test":["NONE"]}"#,
             r#""Healthcheck":{"Test":[]}"#,
@@ -1742,7 +1853,7 @@ volumes: {data: {}}
             let stack = stack(&format!("services: {{web: {{image: x, {settings}}}}}"));
             let web = &stack.services[0];
             assert_eq!(is_to_stay(&stack, web), stays, "{settings}");
-            assert_eq!(is_one_shot(&stack, web) && !is_to_stay(&stack, web), job, "{settings}");
+            assert_eq!(is_job(&stack, web), job, "{settings}");
             let mut machine = Machine::default();
             machine.deploy(&stack);
             assert_eq!(machine.get("s-web").has_to_stay(), stays, "{settings}");
@@ -1787,7 +1898,7 @@ volumes: {data: {}}
         );
         let mut machine = Machine::default();
         let rollout = plan(&stack, &[]);
-        switch(&mut machine, &stack, &rollout, &[]);
+        let (_, turns) = switch(&mut machine, &stack, &rollout, &[]);
         let mut new = machine.all();
         for container in &mut new {
             let has_one = ["image", "seed"].iter().any(|name| container.name.ends_with(name));
@@ -1811,7 +1922,17 @@ volumes: {data: {}}
         let mut covered = crate::steady::tests::names(&stack, &started);
         assert_eq!(covered, ["off", "plain", "seed", "web", "worker"]);
         covered.extend(checked);
-        covered.push("migrate".into());
+        let ends = |steps: &[Step]| -> Vec<String> {
+            let waits = steps.iter().filter_map(|step| step.wait.as_ref());
+            waits
+                .filter(|wait| wait.until == Until::Finished)
+                .map(|wait| wait.service.clone())
+                .collect()
+        };
+        let web = turns.iter().find(|turn| turn.service == "web").unwrap();
+        assert_eq!(ends(&web.waits), ["migrate"], "the one who needs it waits");
+        covered.extend(turns.iter().flat_map(|turn| ends(&turn.waits)));
+        covered.extend(ends(&rollout.last_waits(&stack, &new, &BTreeSet::new())));
         covered.sort();
         let mut all: Vec<String> = stack.services.iter().map(|service| service.name.clone()).collect();
         all.sort();
@@ -1870,6 +1991,7 @@ volumes: {data: {}}
         assert_eq!((web.name.as_str(), web.image_id.as_str()), ("s-web", "dead"));
         assert_eq!(web.restart, "on-failure:5");
         assert!(!web.running && web.ports.is_empty() && web.mounts.is_empty());
+        assert!(web.has_to_stay(), "it publishes a port that Docker picks");
 
         for (state, up, unhealthy) in [
             (

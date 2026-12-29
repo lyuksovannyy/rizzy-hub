@@ -959,6 +959,31 @@ async fn nothing_is_updated_while_a_neighbour_is_down(app: Application) -> larav
     Ok(())
 }
 
+/// A server that nothing starts again is down when it ended, and a job is through.
+#[laravel::test(app = with_fake_podman)]
+async fn a_server_that_ended_holds_an_update_back_and_a_job_does_not(app: Application) -> laravel::Result<()> {
+    for (port, is_server) in [("    ports: ['8090:80']\n", true), ("", false)] {
+        let once = format!("  once:\n    image: APP-once:1\n    restart: 'no'\n{port}");
+        let night = Night::after(&app, &format!("{once}{WEB}")).await?;
+        let new = night.publish("web");
+        std::fs::write(night.wiki.path("once").join("state"), "stopped\n")?;
+
+        let update = night.works().await?;
+
+        assert_eq!(update.is_none(), is_server);
+        assert_eq!(night.wiki.runs("web") == Some(new), !is_server);
+        let (_, detail) = night.state("web").await?;
+        assert_eq!(
+            detail == "once doesn't run, and an update needs all of the service.",
+            is_server,
+            "{detail}"
+        );
+        night.wiki.removed().await?;
+    }
+
+    Ok(())
+}
+
 #[laravel::test(app = with_fake_podman)]
 async fn a_container_with_an_unnamed_volume_is_only_reported(app: Application) -> laravel::Result<()> {
     let web = format!("{WEB}    volumes: ['/data']\n");
