@@ -1,4 +1,4 @@
-use app::models::{AppInstall, InstallRole, Maintenance, Project, Service};
+use app::models::{AppInstall, Deployment, InstallRole, Maintenance, Project, Service};
 use laravel::db::{self, col, values};
 use laravel::model::create;
 use laravel::testing::prelude::*;
@@ -162,6 +162,60 @@ async fn the_project_of_installed_apps_gets_its_new_name(app: Application) -> la
     only_the_project_of_installed_apps_is_renamed(&app).await
 }
 
+/// Takes a hub back to before the hub kept what a deploy ran, and updates it.
+async fn the_file_of_an_old_deploy_is_written_down(app: &Application) -> laravel::Result<()> {
+    let project = create!(Project { name: "Old" }).await?;
+    let service = create!(Service {
+        project: &project,
+        name: "Notes",
+        app_name: Service::app_name_for("Notes"),
+        compose: "services: {}\n",
+        env: Some("PORT=8090\n"),
+    })
+    .await?;
+    let deployed = async |status: &str, compose: Option<&str>| {
+        create!(Deployment {
+            service: &service,
+            action: "deploy",
+            status,
+            compose,
+        })
+        .await
+    };
+    let first = deployed("succeeded", None).await?;
+    let last = deployed("succeeded", None).await?;
+    let failed = deployed("failed", None).await?;
+    let connection = db::default_connection()?;
+    connection
+        .schema()
+        .alter("deployments", |t| {
+            t.drop_column(["presumed_compose", "presumed_env"]);
+        })
+        .await?;
+    let forgotten = db::table("migrations")
+        .filter(col("migration").like("2026_12_29_600002%"))
+        .delete()
+        .await?;
+    assert_eq!(forgotten, 1);
+    app.command("migrate --force").await.assert_successful();
+
+    let read = async |deployment: &Deployment| Deployment::find_or_fail(deployment.id).await;
+    let known = read(&last).await?;
+    assert_eq!(known.presumed_compose.as_deref(), Some("services: {}\n"));
+    assert_eq!(known.presumed_env.as_deref().map(String::as_str), Some("PORT=8090\n"));
+    assert_eq!((known.compose, known.updated_at), (None, last.updated_at));
+    for other in [first, failed] {
+        assert_eq!(read(&other).await?.presumed_compose, None);
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_update_writes_down_what_an_old_deploy_ran(app: Application) -> laravel::Result<()> {
+    the_file_of_an_old_deploy_is_written_down(&app).await
+}
+
 fn app_on_mariadb() -> Application {
     let url = std::env::var("RIZZY_TEST_MARIADB").expect("RIZZY_TEST_MARIADB is mariadb://user:password@host:port/db");
 
@@ -177,5 +231,6 @@ async fn an_update_can_be_repeated_on_mariadb(app: Application) -> laravel::Resu
     app.command("migrate --force").await.assert_successful();
 
     updated_twice(&app).await?;
-    only_the_project_of_installed_apps_is_renamed(&app).await
+    only_the_project_of_installed_apps_is_renamed(&app).await?;
+    the_file_of_an_old_deploy_is_written_down(&app).await
 }
