@@ -142,9 +142,9 @@ A service page has tabs: **Overview** (the last deployment, containers, database
 
 The name decides who can reach a host: `.lan` and `.home` your home network and WireGuard, `.internal` inside WireGuard only, anything else the internet. A service gets names under the domains of your connected DNS accounts or with one of these endings; the field offers them as you type and says who has a name already. For any other domain use an outside route. Beside a name in a Cloudflare account stands a cloud: orange sends its traffic through Cloudflare. **Service port** is a pair like in a Compose file, and one number means both sides.
 
-### Apps
+### Supported services
 
-**Apps** is the one place for everything the hub can install, with where each app may run:
+**Supported services** in the sidebar is the one place for every app the hub can install, with where each may run:
 
 | App | How many | Sign-in |
 | --- | --- | --- |
@@ -154,15 +154,17 @@ The name decides who can reach a host: `.lan` and `.home` your home network and 
 | T3 Code | One per server | Authentik can stand in front of its public name |
 | Garage | One per server, Podman only; an S3 server for your backups | Nobody signs in to it |
 
-**Install** asks for the servers the rule allows and says why the others can't take it. An install is an ordinary service with pinned images and fresh secrets, in the `Apps` project (T3 Code in `AI`); its database is adopted, so the service's backups dump it once they are on. An app you wrote yourself shows up too, recognised by its image. The hub updates the Compose file of an install only while nobody edited it.
+**Install** asks for the servers the rule allows and says why the others can't take it. An install is an ordinary service with pinned images and fresh secrets, in the project `Installed apps` (T3 Code in `AI`); its database is adopted, so the service's backups dump it once they are on. An app you wrote yourself shows up too, recognised by its image. The hub updates the Compose file of an install only while nobody edited it.
+
+The project `Installed apps` was called `Apps` before. An update renames it once, and its address stays. If you have a project `Installed apps` already, both stay as they are and new installs go into that one. A project `Apps` that holds nothing the hub installed keeps its name.
 
 A new **Forgejo** starts with registration closed, and the hub makes its admin: sign in with `ADMIN_USERNAME` and `ADMIN_PASSWORD` from the service's environment. One you installed earlier keeps its setting; its page warns when anyone can register.
 
-**Garage** is the exception: it is no service but a unit of its own on the server. Installing it adds its bucket as the last backup destination. **Uninstall** on its page under Apps stops it and drops the destination. Its files stay on the server, in `~/.local/share/rizzy-hub/s3/<name>.removed-<time>`, unless you tick the box that deletes them. If you only remove the destination under **S3 storage**, Garage keeps running and the hub can't uninstall it afterwards.
+**Garage** is the exception: it is no service but a unit of its own on the server. Installing it adds its bucket as the last backup destination. **Uninstall** on its page under **Supported services** stops it and drops the destination. Its files stay on the server, in `~/.local/share/rizzy-hub/s3/<name>.removed-<time>`, unless you tick the box that deletes them. If you only remove the destination under **S3 storage**, Garage keeps running and the hub can't uninstall it afterwards.
 
 ### Single sign-on
 
-**Apps > Authentik** opens **Single sign-on**, which sets up Authentik in one form: where it runs, its domain, and your admin account. Give it a domain: the hub signs in over https only. The setup can't be half done. The hub creates your admin, checks it, and deactivates Authentik's built-in `akadmin`; until that worked, nothing is connected. **The hub can't add or reset an admin later, so keep that password.** An Authentik from before this counts as incomplete: what is connected keeps working, and **Finish setup** is offered while nobody but `akadmin` has an account in it. Otherwise the only way is to start over.
+**Supported services > Authentik** opens **Single sign-on**, which sets up Authentik in one form: where it runs, its domain, and your admin account. Give it a domain: the hub signs in over https only. The setup can't be half done. The hub creates your admin, checks it, and deactivates Authentik's built-in `akadmin`; until that worked, nothing is connected. **The hub can't add or reset an admin later, so keep that password.** An Authentik from before this counts as incomplete: what is connected keeps working, and **Finish setup** is offered while nobody but `akadmin` has an account in it. Otherwise the only way is to start over.
 
 When the setup is done, the hub connects itself, Grafana, Forgejo and T3 Code's public names. Apps and T3 Code names you add later follow within five minutes. Anything you disconnect stays off until you ask for it.
 
@@ -188,7 +190,7 @@ Service status comes from the same look, so "Healthy" means its containers run, 
 
 ### T3 Code
 
-**Apps > T3 Code** lists the servers that have [T3 Code](https://github.com/pingdotgg/t3code). **Install** puts it (with Claude Code and Codex, or the coding agents you pick there) on one or more servers as an ordinary service in the `AI` project, bound to the server's WireGuard address and served over HTTPS on its `.internal` name. You sign in to Claude or ChatGPT inside T3 Code yourself, so the hub never sees vendor tokens. The first instance is the main one (**Make main** switches it). The hub links the main instance to every other one with T3 Code's linked environments (`t3 environment link`, full access), so the main instance's agents can work on every server. T3 Code sends link credentials only over HTTPS, so this needs a proxy; if the hub has none, the install puts one on the gateway. **Open** signs the browser in with a one-time pairing link. **Uninstall** takes it off a server and keeps its volumes and backups unless you say otherwise. A `.internal` address opens only from a device in WireGuard that trusts the hub's authority. Add a public or LAN domain to the service to open it from anywhere else.
+**Supported services > T3 Code** lists the servers that have [T3 Code](https://github.com/pingdotgg/t3code). **Install** puts it (with Claude Code and Codex, or the coding agents you pick there) on one or more servers as an ordinary service in the `AI` project, bound to the server's WireGuard address and served over HTTPS on its `.internal` name. You sign in to Claude or ChatGPT inside T3 Code yourself, so the hub never sees vendor tokens. The first instance is the main one (**Make main** switches it). The hub links the main instance to every other one with T3 Code's linked environments (`t3 environment link`, full access), so the main instance's agents can work on every server. T3 Code sends link credentials only over HTTPS, so this needs a proxy; if the hub has none, the install puts one on the gateway. **Open** signs the browser in with a one-time pairing link. **Uninstall** takes it off a server and keeps its volumes and backups unless you say otherwise. A `.internal` address opens only from a device in WireGuard that trusts the hub's authority. Add a public or LAN domain to the service to open it from anywhere else.
 
 ## Run it for development
 
