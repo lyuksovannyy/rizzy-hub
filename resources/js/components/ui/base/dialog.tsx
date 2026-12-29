@@ -10,6 +10,40 @@ function DialogClose(props: DialogPrimitive.Close.Props) {
     return <DialogPrimitive.Close data-slot="dialog-close" {...props} />;
 }
 
+/** The viewport's `p-4`. */
+const GAP = 16;
+
+/**
+ * Keeps the top of a dialog where it is once something was typed or chosen in it, so that a line under a
+ * field doesn't move the field. Until then it is centred, however late its content comes. It goes up only as
+ * far as its end would leave the window, and a window of another height centres it again.
+ */
+export function holdTop(viewport: HTMLElement | null) {
+    const popup = viewport?.querySelector<HTMLElement>('[data-slot="dialog-content"]');
+    if (!viewport || !popup) return;
+    let isHeld = false;
+    let room = 0;
+    let top = 0;
+    const observer = new ResizeObserver(() => {
+        const isSameWindow = room === viewport.clientHeight;
+        room = viewport.clientHeight;
+        const lowest = room - GAP - popup.offsetHeight;
+        popup.style.marginBlock = isHeld && isSameWindow ? `${Math.max(0, Math.min(top, lowest) - GAP)}px auto` : '';
+        // Where it is laid out, whatever scale it is drawn at while it opens.
+        top = popup.offsetTop;
+    });
+    const hold = () => {
+        isHeld = true;
+    };
+    observer.observe(viewport);
+    observer.observe(popup);
+    popup.addEventListener('input', hold, true);
+    return () => {
+        observer.disconnect();
+        popup.removeEventListener('input', hold, true);
+    };
+}
+
 /** A frosted rounded-2xl panel that scales up from 95% over a dimmed page. */
 function DialogContent({ className, instant, ...props }: DialogPrimitive.Popup.Props & { instant?: boolean }) {
     return (
@@ -21,7 +55,10 @@ function DialogContent({ className, instant, ...props }: DialogPrimitive.Popup.P
                     instant && 'transition-none',
                 )}
             />
-            <DialogPrimitive.Viewport className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto p-4">
+            <DialogPrimitive.Viewport
+                ref={holdTop}
+                className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto p-4"
+            >
                 <DialogPrimitive.Popup
                     data-slot="dialog-content"
                     className={cn(
