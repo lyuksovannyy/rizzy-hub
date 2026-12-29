@@ -1174,6 +1174,14 @@ impl Lines {
     fn replace(&mut self, range: Range<usize>, new: Vec<String>) {
         let at_the_end = range.end == self.lines.len();
         let open = at_the_end && self.lines.last().is_some_and(|line| !line.ends_with('\n'));
+        // What is added below a last line without a line break must not run on in that line.
+        if open
+            && range.is_empty()
+            && !new.is_empty()
+            && let Some(last) = self.lines.last_mut()
+        {
+            last.push_str(self.line_end);
+        }
         self.lines
             .splice(range, new.into_iter().map(|line| line + self.line_end));
         // A file that ends without a line break goes on doing so...
@@ -1183,17 +1191,7 @@ impl Lines {
     }
 
     fn insert(&mut self, at: usize, new: Vec<String>) {
-        if at == self.lines.len()
-            && let Some(last) = self.lines.last_mut()
-            && !last.ends_with('\n')
-        {
-            last.push_str(self.line_end);
-            self.replace(at..at, new);
-            let last = self.lines.last_mut().expect("just added");
-            last.truncate(last.trim_end_matches(['\n', '\r']).len());
-        } else {
-            self.replace(at..at, new);
-        }
+        self.replace(at..at, new);
     }
 
     /// Writes `new` in the place of a value that begins at `token` on the first of `lines`. What
@@ -1888,6 +1886,23 @@ services:
                 let stack = Stack::parse("s", &after.unwrap(), &BTreeMap::new()).unwrap();
                 let service = stack.services.iter().find(|service| service.name == name).unwrap();
                 assert!(matches!(service.health, Some(Health::Check(_))), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_block_grows_at_the_end_of_a_file_without_a_last_line_break() {
+        for end in ["ports:\n      - \"8090:80\"", "command: |\n      serve"] {
+            for line_end in ["\n", "\r\n"] {
+                let file = format!("services:\n  web:\n    image: x\n    {end}").replace('\n', line_end);
+                let web = blocks(&file, &BTreeMap::new()).remove(0);
+                let example = web.check_example.unwrap();
+                let after = replace_block(&file, "web", &format!("{}{example}\n", web.text)).unwrap();
+
+                let added: String = example.lines().map(|line| format!("{line_end}  {line}")).collect();
+                assert_eq!(after, file + &added);
+                let web = blocks(&after, &BTreeMap::new()).remove(0);
+                assert_eq!(web.check, BlockCheck::InFile);
             }
         }
     }
