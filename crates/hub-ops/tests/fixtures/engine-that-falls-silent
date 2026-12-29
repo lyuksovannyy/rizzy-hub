@@ -1,0 +1,6 @@
+#!/bin/sh
+# Stands in for podman: any command prints the file `state` beside it, and fails once that is gone.
+cat "$(dirname "$0")/state" 2>/dev/null || {
+    echo "the connection was lost" >&2
+    exit 255
+}

@@ -28,6 +28,8 @@ const HELPER_PAUSE: Duration = Duration::from_millis(500);
 const WATCH: Duration = Duration::from_secs(5);
 /// Inspects of a waited-on container that may fail in a row before the wait gives up.
 const INSPECT_ATTEMPTS: u32 = 5;
+/// A look that got less than this because the wait was over says nothing about its machine.
+const FAIR_LOOK: Duration = Duration::from_secs(5);
 
 /// What a tar of one file has besides the file: headers, and blocks of nothing at its end.
 const TAR_OVERHEAD: usize = 64 * 1024;
@@ -613,18 +615,24 @@ impl Containers {
         let deadline = started + wait.limit;
         let mut last: Option<State> = None;
         let mut failures = 0;
+        let mut silence = None;
         let mut crashes = Crashes::default();
 
         loop {
             let left = deadline.saturating_duration_since(tokio::time::Instant::now());
             if left.is_zero() {
-                return Err(wait.timed_out(last.as_ref(), self.runtime));
+                // What was seen before the machine went silent is no verdict on the container either.
+                return Err(match silence {
+                    Some(error) => wait.unseen(&format!("could not be inspected when its time ran out: {error}")),
+                    None => wait.timed_out(last.as_ref(), self.runtime),
+                });
             }
 
             // Bounded by the time left, so a slow call can't let a deploy through late.
             match self.inspect_state(&wait.container, left.min(TIMEOUT)).await {
                 Ok(state) => {
                     failures = 0;
+                    silence = None;
                     match wait.judge(&state, &mut crashes, needs, tokio::time::Instant::now()) {
                         Verdict::Done => {
                             let waited = started.elapsed().as_secs();
@@ -634,12 +642,14 @@ impl Containers {
                         Verdict::Waiting => last = Some(state),
                     }
                 }
+                Err(OpsError::TimedOut { .. }) if left < FAIR_LOOK => {}
                 // A dropped SSH connection or a busy engine is no verdict on the container.
                 Err(error) => {
                     failures += 1;
                     if failures >= INSPECT_ATTEMPTS {
                         return Err(wait.unseen(&format!("could not be inspected {failures} times in a row: {error}")));
                     }
+                    silence = Some(error);
                 }
             }
             tokio::time::sleep(HEALTH_POLL.min(deadline.saturating_duration_since(tokio::time::Instant::now()))).await;
@@ -1182,6 +1192,49 @@ mod tests {
         };
 
         (engine, dir)
+    }
+
+    /// A machine that can't be asked at the end says nothing about the container it was asked about before.
+    #[tokio::test]
+    async fn a_wait_whose_machine_goes_silent_blames_nobody() {
+        let dir = std::env::temp_dir().join(format!("rizzy-silent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/engine-that-falls-silent");
+        std::os::unix::fs::symlink(script, dir.join("podman")).unwrap();
+        let state = dir.join("state");
+        let engine = Containers::local_through(dir.join("podman"));
+        let wait = Wait {
+            service: "db".into(),
+            container: "wiki-db".into(),
+            until: crate::Until::Healthy,
+            limit: Duration::from_millis(2500),
+            check: None,
+            is_needed: false,
+            may_end: false,
+            patience: None,
+        };
+
+        for falls_silent in [false, true] {
+            let starting = r#"[{"State":{"Status":"running","Running":true,"Health":{"Status":"starting","Log":[{"ExitCode":1}]}}}]"#;
+            std::fs::write(&state, starting).unwrap();
+            let silence = async {
+                tokio::time::sleep(Duration::from_millis(700)).await;
+                if falls_silent {
+                    std::fs::remove_file(&state).unwrap();
+                }
+            };
+            let (ended, ()) = tokio::join!(engine.wait(&wait, Duration::ZERO), silence);
+            let error = ended.unwrap_err();
+
+            assert_eq!(matches!(error, OpsError::Unseen { .. }), falls_silent, "{error:?}");
+            assert_eq!(
+                error.to_string().contains("the connection was lost"),
+                falls_silent,
+                "{error}"
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn helpers_left(dir: &Path) -> Vec<String> {
