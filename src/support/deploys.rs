@@ -454,9 +454,9 @@ async fn deploy_or_wait(trigger: Trigger, service: &Service, hub: Hub) -> larave
         None => record(Purpose::default(), service, Action::Deploy.name(), trigger, "waiting").await?,
     };
     // What it waits for may have ended before the row could be seen...
-    if let Some(id) = hand_over(service.id).await? {
+    if let Some(id) = Box::pin(hand_over(service.id)).await? {
         task::background(running(id, Action::Deploy, hub))?;
-        deployment.refresh().await?;
+        deployment = Deployment::find_or_fail(id).await?;
     }
 
     Ok(deployment)
@@ -683,7 +683,7 @@ pub async fn resume_waiting(hub: &Hub) -> laravel::Result<()> {
 pub(crate) async fn run_waiting(service_id: u64, hub: Hub) -> laravel::Result<()> {
     let ready = {
         let _handover = HANDOVER.lock().await;
-        hand_over(service_id).await?
+        Box::pin(hand_over(service_id)).await?
     };
 
     match ready {
@@ -706,14 +706,26 @@ async fn hand_over(service_id: u64) -> laravel::Result<Option<u64>> {
             finish(still_waiting, &mut deployment, reason, String::new()).await?;
             return Ok(None);
         }
-        let queued = update!(still_waiting {
-            status: "queued",
-            runner: Some(runner()),
-            heartbeat_at: laravel::now(),
-        })
-        .await?;
-        if queued == 0 {
-            return Ok(None);
+        let is_overtaken = Deployment::query()
+            .filter(Deployment::service_id.eq(service_id))
+            .filter(Deployment::id.gt(deployment.id))
+            .exists()
+            .await?;
+        if is_overtaken {
+            let Some(last) = Box::pin(put_last(&deployment, &still_waiting)).await? else {
+                return Ok(None);
+            };
+            deployment = last;
+        } else {
+            let queued = update!(still_waiting {
+                status: "queued",
+                runner: Some(runner()),
+                heartbeat_at: laravel::now(),
+            })
+            .await?;
+            if queued == 0 {
+                return Ok(None);
+            }
         }
         if !backups::is_under_way(service_id).await? {
             return Ok(Some(deployment.id));
@@ -725,6 +737,32 @@ async fn hand_over(service_id: u64) -> laravel::Result<Option<u64>> {
     }
 
     Ok(None)
+}
+
+/// Queues a waiting deploy under a new ID, because another one was recorded and ran while it waited: the
+/// deploy that follows a restore. The newest ID says what a service runs. `None` when somebody else had
+/// the row.
+async fn put_last(deployment: &Deployment, still_waiting: &Builder<Deployment>) -> laravel::Result<Option<Deployment>> {
+    db::transaction(async |_| {
+        if still_waiting.clone().delete().await? == 0 {
+            return Ok(None);
+        }
+        let last = create!(Deployment {
+            uuid: deployment.uuid,
+            service_id: deployment.service_id,
+            action: deployment.action.as_str(),
+            trigger: deployment.trigger.clone(),
+            status: "queued",
+            runner: runner(),
+            heartbeat_at: laravel::now(),
+            changed: Some(false),
+            created_at: deployment.created_at,
+        })
+        .await?;
+
+        Ok(Some(last))
+    })
+    .await
 }
 
 async fn restore_failed_during(wait: &Deployment) -> laravel::Result<bool> {

@@ -2582,3 +2582,44 @@ async fn a_job_that_an_undo_ran_again_is_not_run_a_third_time(app: Application) 
 
     Ok(())
 }
+
+/// The deploy that follows a restore is recorded after a push that waited for the restore, and runs before it.
+#[laravel::test(app = crate::hub)]
+async fn a_push_that_waited_is_what_runs_in_the_end(app: Application) -> laravel::Result<()> {
+    let wiki = installed(&app).await?;
+    let restore = create!(Deployment {
+        service: &wiki.service,
+        action: "restore",
+        trigger: "manual",
+        status: "running",
+        runner: operations::runner(),
+        heartbeat_at: laravel::now(),
+        changed: Some(true),
+    })
+    .await?;
+    let pushed = deploys::start_or_wait(&wiki.service().await?, wiki.hub()).await?;
+    assert_eq!(pushed.status, "waiting");
+    create!(Deployment {
+        service: &wiki.service,
+        action: "deploy",
+        trigger: "restore",
+        status: "succeeded",
+        changed: Some(true),
+        finished_at: laravel::now(),
+    })
+    .await?;
+    restore.delete().await?;
+    app.travel(5.seconds());
+
+    app.tick("waiting-deploys").await?;
+    let of = || Deployment::query().filter(Deployment::uuid.eq(pushed.uuid));
+    until(async || Ok(of().first_or_fail().await?.finished_at.is_some())).await?;
+
+    let ran = of().first_or_fail().await?;
+    assert_eq!(ran.status, "succeeded", "{}", log(&ran));
+    assert_eq!((ran.trigger, ran.created_at), (pushed.trigger, pushed.created_at));
+    let current = rollbacks::current(&wiki.service().await?).await?;
+    assert_eq!(current.map(|current| current.uuid), Some(pushed.uuid));
+
+    Ok(())
+}

@@ -1192,11 +1192,8 @@ async fn a_restore_elsewhere_that_fails_leaves_the_deploy_to_its_machine(app: Ap
         let ended = tended(&app, &wiki, cut.id).await?;
         assert_eq!(ended.status, "succeeded", "{case}: {}", log(&ended));
         assert_eq!(wiki.runs("web"), Some(web), "{case}");
-        assert_eq!(
-            wiki.ended(push.id).await?.status,
-            "succeeded",
-            "{case}: the push had to wait"
-        );
+        let push = Deployment::query().filter(Deployment::uuid.eq(push.uuid));
+        until(async || Ok(push.clone().first_or_fail().await?.status == "succeeded")).await?;
         assert_eq!(wiki.containers(), ["db", "web"], "{case}");
         let service = wiki.service().await?;
         assert_eq!(service.status, "running", "{case}");

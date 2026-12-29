@@ -476,7 +476,8 @@ async fn a_page_opened_during_a_restore_does_not_fail_it(app: Application) -> la
     assert_eq!(Deployment::find_or_fail(waiting.id).await?.status, "waiting");
 
     std::fs::remove_file(machine.dir.join("hold"))?;
-    until(async || Ok(Deployment::find_or_fail(waiting.id).await?.finished_at.is_some())).await?;
+    let waited = || Deployment::query().filter(Deployment::uuid.eq(waiting.uuid));
+    until(async || Ok(waited().first_or_fail().await?.finished_at.is_some())).await?;
     let restore = Deployment::find_or_fail(restore.id).await?;
     assert_eq!(restore.status, "succeeded", "{:?}", restore.log);
 
