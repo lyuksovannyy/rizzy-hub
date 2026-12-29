@@ -2404,6 +2404,52 @@ async fn one_that_was_down_before_its_turn_is_not_said_to_run(app: Application) 
     Ok(())
 }
 
+fn watchful() -> Application {
+    wiki::configured().with_env("HUB_DEPLOY_WATCH_SECONDS", "1").create()
+}
+
+/// A crash after its own proof, while a neighbour is still watched, is no part of what was proven.
+#[laravel::test(app = crate::watchful)]
+async fn one_that_falls_while_another_is_watched_replaces_nothing(app: Application) -> laravel::Result<()> {
+    let wiki = deployed(&app, &format!("{ALONE}  worker:\n    image: APP-worker:1\n")).await?;
+    let old = wiki.about("web", "id");
+    let (web, worker) = (wiki.image("web"), wiki.image("worker"));
+    wiki.put("crashes", &worker);
+    let deployment = deploys::start(&wiki.service().await?, Action::Deploy, wiki.hub()).await?;
+    wiki.until_said(deployment.id, "▸ Watch web and worker").await?;
+    let looks = || wiki.calls().iter().filter(|call| call.starts_with("ps ")).count();
+    let before = looks();
+    // By then web has run for its second.
+    until(async || Ok(looks() >= before + 4)).await?;
+    wiki.put("loops", &web);
+    std::fs::write(wiki.path("next.worker").join("state"), "running\n")?;
+
+    let mut proven = None;
+    until(async || {
+        let row = Deployment::find_or_fail(deployment.id).await?;
+        proven = rollouts::held(&row).filter(|held| held.phase == Phase::Commit);
+        Ok(proven.is_some())
+    })
+    .await?;
+    let count = proven.and_then(|held| held.new.into_iter().find(|new| new.service == "web"));
+    assert_eq!(
+        count.map(|web| web.restarts),
+        Some(0),
+        "it had never been started again"
+    );
+
+    let failed = wiki.ended(deployment.id).await?;
+    assert_eq!(failed.status, "failed", "{}", log(&failed));
+    assert!(
+        log(&failed).contains("✗ web went down after it was proven"),
+        "{}",
+        log(&failed)
+    );
+    assert_eq!(wiki.about("web", "id"), old);
+
+    Ok(())
+}
+
 /// A neighbour that never came up may be why one that asks for it crashes.
 #[laravel::test(app = crate::hub)]
 async fn a_broken_neighbour_is_replaced_before_anybody_is_judged(app: Application) -> laravel::Result<()> {
