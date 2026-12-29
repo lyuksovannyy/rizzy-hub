@@ -907,13 +907,19 @@ async fn a_port_on_an_address_the_proxy_does_not_reach_is_told(app: Application)
         "{told}"
     );
     assert_eq!(named("blog.internal").await?.container_port, Some(80));
-    for (hostname, port) in [("b.internal", "8081"), ("c.internal", "8082"), ("d.internal", "8083")] {
+    for (hostname, port) in [("b.internal", "8081"), ("c.internal", "8082")] {
         lab.add(&app, &lab.blog, hostname, &[("port", port)])
             .await
             .assert_valid(&[]);
         let told = lab.told(&app).await;
         assert!(!told.contains("The Compose file"), "{told}");
     }
+    // Both engines open that for IPv6 alone, and the proxy comes over IPv4.
+    lab.add(&app, &lab.blog, "d.internal", &[("port", "8083")])
+        .await
+        .assert_valid(&[]);
+    let told = lab.told(&app).await;
+    assert!(told.contains("The Compose file publishes 8083 on [::] only"), "{told}");
 
     let answer: serde_json::Value = app
         .get(format!("/hostnames?service={}", lab.blog.uuid))
@@ -922,7 +928,7 @@ async fn a_port_on_an_address_the_proxy_does_not_reach_is_told(app: Application)
         .json();
     assert_eq!(
         answer["ports"],
-        json!(["8081:81", "8082:82", "8083:83", "192.168.1.5:8080:80"])
+        json!(["8081:81", "8082:82", "192.168.1.5:8080:80", "[::]:8083:83"])
     );
 
     Ok(())

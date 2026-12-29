@@ -41,9 +41,13 @@ impl Published {
             [container, host, address] => (container, host, Some(address)),
             _ => return None,
         };
-        let reaches = |address: &&str| {
-            matches!(*address, "0.0.0.0" | "[::]") || reached.is_some_and(|ip| ip.to_string() == *address)
+        let udp = match protocol.to_ascii_lowercase().as_str() {
+            "tcp" => false,
+            "udp" => true,
+            _ => return None,
         };
+        // Not `[::]`, which both engines open for IPv6 alone.
+        let reaches = |address: &&str| *address == "0.0.0.0" || reached.is_some_and(|ip| ip.to_string() == *address);
         let range = |text: &str| -> Option<(u16, u16)> {
             let (first, last) = text.split_once('-').unwrap_or((text, text));
             let (first, last): (u16, u16) = (first.parse().ok()?, last.parse().ok()?);
@@ -55,7 +59,7 @@ impl Published {
             host,
             container,
             more,
-            udp: protocol == "udp",
+            udp,
             elsewhere: address.filter(|address| !reaches(address)).map(str::to_owned),
         })
     }
@@ -258,6 +262,26 @@ mod tests {
         assert_eq!(
             settle((5353, None), Some(&[]), Protocol::Udp).unwrap().missing.unwrap(),
             "The Compose file doesn't publish 5353 yet. Add \"5353:5353/udp\" under ports and deploy."
+        );
+    }
+
+    #[test]
+    fn an_entry_counts_for_its_own_protocol_and_the_addresses_it_opens() {
+        let settled = |ports: &str| {
+            let yaml = format!("services: {{web: {{image: x, ports: [{ports}]}}}}");
+            let stack = Stack::parse("x", &yaml, &Default::default()).unwrap();
+            settle((9000, None), Some(&published_in(&stack, None)), Protocol::Http)
+                .map(|port| (port.container.unwrap(), port.missing))
+        };
+
+        for other in ["'9000:53/UDP'", "'9000:53/sctp'", "'[::]:9000:90'"] {
+            assert_eq!(settled(&format!("{other}, '9000:80/TCP'")), Ok((80, None)), "{other}");
+        }
+        assert_eq!(settled("'0.0.0.0:9000:80', '[::]:9000:80'"), Ok((80, None)));
+        assert_eq!(
+            settled("'[::]:9000:80'").unwrap().1.unwrap(),
+            "The Compose file publishes 9000 on [::] only, where the proxy can't reach it. \
+             Add \"9000:80\" under ports and deploy."
         );
     }
 
