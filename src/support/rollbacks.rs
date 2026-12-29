@@ -825,13 +825,18 @@ fn expendable(past: &[Past], server_id: Option<u64>, kept_versions: usize) -> Ve
         return Vec::new();
     };
     // Without the last one that touched the containers, a Stop say, an older deploy would pass for
-    // what runs.
-    let mut needed: BTreeSet<u64> = past
-        .iter()
-        .find(|one| one.touched_containers())
-        .map(|one| one.id)
-        .into_iter()
-        .collect();
+    // what runs. `deploys::rest_of` passes over a Stop or a removal that failed, and goes by the one
+    // before it. The last good deploy says which ports the service has, whatever became of it.
+    let is_failed_stop = |one: &&Past| one.status != "succeeded" && matches!(one.action.as_str(), "stop" | "remove");
+    let mut needed: BTreeSet<u64> = [
+        past.iter().find(|one| one.touched_containers()),
+        past.iter().find(|one| one.touched_containers() && !is_failed_stop(one)),
+        deploys.clone().find(|one| one.status == "succeeded"),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|one| one.id)
+    .collect();
     needed.extend(
         past.iter()
             .filter(|one| one.is_unfinished())
@@ -894,6 +899,21 @@ mod tests {
             gone_images: Some(Json(vec![image.to_owned()])),
             ..good(id, image)
         }
+    }
+
+    #[test]
+    fn what_says_who_has_a_port_outlives_any_number_of_failed_deploys() {
+        let refused = || (100..110).rev().map(|id| past(id, "deploy", "failed"));
+        let removal = Past {
+            changed: Some(true),
+            ..past(4, "remove", "failed")
+        };
+        // From before the hub noted the images.
+        let before = [past(3, "stop", "succeeded"), past(2, "deploy", "succeeded")];
+        let older = [past(1, "deploy", "succeeded")];
+
+        let all: Vec<Past> = refused().chain([removal]).chain(before).chain(older).collect();
+        assert_eq!(expendable(&all, None, 3), [1]);
     }
 
     #[test]

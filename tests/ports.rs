@@ -1754,3 +1754,37 @@ async fn a_lan_name_no_push_has_opened_yet_takes_no_port_of_a_service(_app: Appl
 
     Ok(())
 }
+
+/// The history keeps ten deploys, and the hub reads who has a port from it.
+#[laravel::test]
+async fn a_port_is_still_held_after_ten_refused_deploys(_app: Application) -> laravel::Result<()> {
+    home("trimmed").await?;
+    let mut blog = service("Blog", &publishing("8080:80")).await?;
+    let ended = async |blog: &Service, action: &str, status: &str, changed: Option<bool>| {
+        create!(Deployment {
+            service: blog,
+            action,
+            status,
+            changed,
+        })
+        .await
+    };
+    // From before the hub noted a file or an image.
+    ended(&blog, "deploy", "succeeded", None).await?;
+    ended(&blog, "stop", "succeeded", None).await?;
+    ended(&blog, "remove", "failed", Some(true)).await?;
+    for _ in 0..10 {
+        ended(&blog, "deploy", "failed", Some(false)).await?;
+    }
+    rollbacks::trim(&blog).await?;
+
+    let notes = service("Notes", "").await?;
+    assert_eq!(against(&notes, 8080).await?.as_deref(), Some(STOPPED));
+    update!(blog {
+        compose: publishing("8081:80")
+    })
+    .await?;
+    assert!(is_free(&notes, 8080).await?, "it is known to be stopped");
+
+    Ok(())
+}
