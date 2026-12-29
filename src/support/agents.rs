@@ -270,40 +270,42 @@ async fn unlink(hub: &Hub, address: &str) -> laravel::Result<()> {
 /// machine's WireGuard address, on the hub's own machine too, where other catalog apps take
 /// every interface; instances installed before that move there.
 pub async fn keep_current(service: &mut Service) -> laravel::Result<()> {
+    let Some((compose, env)) = current(service).await? else {
+        return Ok(());
+    };
+    if service.compose != compose || service.env.as_deref() != Some(&env) {
+        update!(service {
+            compose,
+            env: Some(env),
+        })
+        .await?;
+    }
+
+    Ok(())
+}
+
+/// The file and the variables `keep_current` gives an instance. `None` for any other service.
+pub async fn current(service: &Service) -> laravel::Result<Option<(String, String)>> {
     if !AgentInstance::query()
         .filter(AgentInstance::service_id.eq(service.id))
         .exists()
         .await?
     {
-        return Ok(());
+        return Ok(None);
     }
     let env = service.env.as_deref().cloned().unwrap_or_default();
     let chosen = match service.variables().get(harnesses::VARIABLE) {
         Some(value) => harnesses::parse(value),
         None => harnesses::DEFAULT.to_vec(),
     };
-    let current = catalog::with_variables(&env, &harnesses::variables(&chosen));
-    if service.compose != APP.compose || current != env {
-        update!(service {
-            compose: APP.compose,
-            env: Some(current),
-        })
-        .await?;
-    }
-    let Some(ip) = Server::machine(service.server_id)
-        .await?
-        .as_ref()
-        .and_then(Server::wireguard_ip)
-    else {
-        return Ok(());
+    let env = catalog::with_variables(&env, &harnesses::variables(&chosen));
+    let machine = Server::machine(service.server_id).await?;
+    let env = match machine.as_ref().and_then(Server::wireguard_ip) {
+        Some(ip) => bound_to(&env, &ip.to_string()),
+        None => env,
     };
-    let env = service.env.as_deref().cloned().unwrap_or_default();
-    let pinned = bound_to(&env, &ip.to_string());
-    if pinned != env {
-        update!(service { env: Some(pinned) }).await?;
-    }
 
-    Ok(())
+    Ok(Some((APP.compose.to_owned(), env)))
 }
 
 /// Gives every instance the harnesses in `value` and redeploys it. Returns how many there are.

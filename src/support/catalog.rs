@@ -648,16 +648,40 @@ pub async fn free_port(server_id: Option<u64>, wanted: u16) -> laravel::Result<R
 /// only the variables it reads change. Returns lines for the deploy log when something changed, or
 /// when an edited file of an install left something out.
 pub async fn keep_current(service: &mut Service) -> laravel::Result<Option<String>> {
+    let (due, note) = due(service).await?;
+    let Some(Due { compose, env, line }) = due else {
+        return Ok(note);
+    };
+    update!(service {
+        compose,
+        env: Some(env),
+    })
+    .await?;
+
+    Ok(Some(
+        [Some(line), note].into_iter().flatten().collect::<Vec<_>>().join("\n"),
+    ))
+}
+
+/// What `keep_current` changes about an install.
+pub struct Due {
+    pub compose: String,
+    pub env: String,
+    line: String,
+}
+
+/// What `keep_current` would do to a service, and what it would say about its edited file.
+pub async fn due(service: &Service) -> laravel::Result<(Option<Due>, Option<String>)> {
     // Its repository keeps it, and so do the files overridden there...
     if service.source().is_some() {
-        return Ok(None);
+        return Ok((None, None));
     }
     let vars = service.variables();
     let Some(bind_ip) = vars.get("BIND_IP") else {
-        return Ok(None);
+        return Ok((None, None));
     };
     let Some((app, recorded)) = main_app(service).await? else {
-        return Ok(None);
+        return Ok((None, None));
     };
     let mut changes = BTreeMap::new();
 
@@ -716,7 +740,7 @@ pub async fn keep_current(service: &mut Service) -> laravel::Result<Option<Strin
     };
     changes.retain(|key, _| reads(&compose, key));
     if changes.is_empty() {
-        return Ok(note);
+        return Ok((None, note));
     }
     let line = changes
         .iter()
@@ -724,23 +748,12 @@ pub async fn keep_current(service: &mut Service) -> laravel::Result<Option<Strin
         .collect::<Vec<_>>()
         .join(", ");
     let env = with_variables(service.env.as_deref().map(String::as_str).unwrap_or_default(), &changes);
-    update!(service {
-        compose,
-        env: Some(env),
-    })
-    .await?;
-
-    let updated = match replaced {
+    let line = match replaced {
         true => format!("▸ Updated {line} and the Compose file, which was an earlier version from the catalog"),
         false => format!("▸ Updated {line}"),
     };
-    Ok(Some(
-        [Some(updated), note]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join("\n"),
-    ))
+
+    Ok((Some(Due { compose, env, line }), note))
 }
 
 /// What to do about a deploy's `wanted` variables in an install whose Compose file somebody edited:

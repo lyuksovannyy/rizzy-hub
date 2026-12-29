@@ -498,6 +498,7 @@ pub(crate) async fn roll_out(
         if let Some(rollback) = rollback {
             rollback.check(service).await?;
         }
+        Box::pin(deploys::check_ports_again(service)).await?;
         let turns = plan.turns(&rolling.stack, &old, &made, can_change_restart);
         rolling.warn(&plan, &old, &made);
         rolling.close_files(&turns).await?;

@@ -10,8 +10,8 @@ use std::time::Duration;
 use app::config::hub::Hub;
 use app::events::{OperationFinished, OperationKind, Outcome};
 use app::models::{
-    Backup, BackupCopy, Database, DatabaseBackup, Deployment, GitProvider, HubBackup, Project, Proxy, RecoveryKey,
-    S3Destination, Server, Service, ServiceDomain, User,
+    AgentInstance, Backup, BackupCopy, Database, DatabaseBackup, Deployment, GitProvider, HubBackup, Project, Proxy,
+    RecoveryKey, S3Destination, Server, Service, ServiceDomain, User,
 };
 use app::support::backup_compare::Level;
 use app::support::backup_identity::Identity;
@@ -2561,6 +2561,98 @@ async fn a_restore_whose_deploy_would_be_refused_stops_nothing(app: Application)
     let restore = restores::restore(&backup, None, Level::Slight, machine.hub(&app)).await?;
     until(async || Ok(Deployment::find_or_fail(restore.id).await?.finished_at.is_some())).await?;
     assert_eq!(Deployment::find_or_fail(restore.id).await?.status, "succeeded");
+
+    Ok(())
+}
+
+/// Its names go with the service, and T3 Code moves to the address of the machine it comes to.
+#[laravel::test(app = crate::hub)]
+async fn a_restore_onto_another_machine_asks_for_what_its_service_needs_there(app: Application) -> laravel::Result<()> {
+    let _http = client::fake().with("10.213.7.2:3900/*", client::response().body(EMPTY_ARCHIVE));
+    destination().await?;
+    let server = async |name: &str, wg_address: &str, local: bool| {
+        create!(Server {
+            name,
+            host: format!("{name}.operations.test"),
+            username: "podman",
+            public_key: "",
+            wg_address: Some(wg_address),
+            local,
+        })
+        .await
+    };
+    let (home, nas) = (
+        server("home", "10.213.7.5", true).await?,
+        server("nas", "10.213.7.6", false).await?,
+    );
+    let proxy = create!(Proxy { server: &home }).await?;
+    // Older than any name on the other machine.
+    let mut machine = Machine::new().await?;
+    let mut wiki = create!(ServiceDomain {
+        service_id: Some(machine.service.id),
+        proxy: &proxy,
+        hostname: "wiki.lan",
+        protocol: "http",
+        scope: "lan",
+        port: 8095,
+        public_port: 443,
+    })
+    .await?;
+    let project = create!(Project { name: "Garden" }).await?;
+    neighbours(project.id, &nas, &proxy).await?;
+    let service = &mut machine.service;
+    update!(service { compose: on_port(8097) }).await?;
+    let backup = stored_backup(&machine.service).await?;
+    let refused = async || -> laravel::Result<String> {
+        let restore = restores::restore(&backup, Some(&nas), Level::Slight, machine.hub(&app)).await?;
+        until(async || Ok(Deployment::find_or_fail(restore.id).await?.finished_at.is_some())).await?;
+        let restore = Deployment::find_or_fail(restore.id).await?;
+        assert_eq!(restore.status, "failed");
+        assert_eq!(Service::find_or_fail(machine.service.id).await?.server_id, None);
+        assert!(
+            !machine.was_asked("stop ") && !machine.was_asked("rm "),
+            "{:?}",
+            machine.calls()
+        );
+        Ok(restore.log.unwrap_or_default())
+    };
+
+    for (port, holder) in [
+        (8095, "belongs to Blog of nas. Blog of nas is stopped"),
+        (8096, "belongs to Notes of nas: its name notes-nas.lan leads there."),
+    ] {
+        update!(wiki { port }).await?;
+        let log = refused().await?;
+        assert!(
+            log.contains(&format!("Nothing was changed: Port {port} on nas {holder}")),
+            "{log}"
+        );
+        assert!(
+            log.contains("The name wiki.lan would lead there: give it another port first."),
+            "{log}"
+        );
+    }
+
+    wiki.delete().await?;
+    create!(AgentInstance {
+        server: &home,
+        service: &machine.service,
+        main: true,
+    })
+    .await?;
+    let mut service = Service::find_or_fail(machine.service.id).await?;
+    update!(service {
+        env: Some("BIND_IP=10.213.7.5\nPORT=8095\nIMAGE=x\nT3_VERSION=1\nHUB_CA=00\n")
+    })
+    .await?;
+    let log = refused().await?;
+    assert!(
+        log.contains("Nothing was changed: Port 8095 on nas belongs to Blog of nas."),
+        "{log}"
+    );
+    let service = Service::find_or_fail(machine.service.id).await?;
+    assert_eq!(service.compose, on_port(8097), "asking writes nothing");
+    assert_eq!(service.variables()["BIND_IP"], "10.213.7.5");
 
     Ok(())
 }

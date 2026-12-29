@@ -1431,7 +1431,7 @@ pub async fn attach(
     if let Target::Service(service) = target
         && !route.managed
     {
-        check_service_port(service, route.port, protocol, None).await?;
+        Box::pin(check_service_port(service, route.port, protocol, None)).await?;
     }
     // In one step with what decides who gets in: another push of this proxy may read the name before
     // this one does.
@@ -1737,7 +1737,7 @@ async fn change_now(
     let naming = NAMING.lock().await;
     if let Some(id) = domain.service_id.filter(|_| domain.port != before.port) {
         let service = Service::find_or_fail(id).await?;
-        check_service_port(&service, domain.port, protocol, Some(&before)).await?;
+        Box::pin(check_service_port(&service, domain.port, protocol, Some(&before))).await?;
     }
     write_with(&told, rules.as_deref()).await?;
     drop(naming);

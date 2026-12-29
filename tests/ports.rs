@@ -1881,6 +1881,46 @@ async fn a_port_another_name_got_meanwhile_is_refused_when_the_name_is_saved(app
     Ok(())
 }
 
+/// Nobody has the port while the image comes, so a name can still get it.
+#[laravel::test(app = wiki::hub)]
+async fn a_port_taken_during_the_pull_ends_the_deploy_before_it_starts_anything(
+    app: Application,
+) -> laravel::Result<()> {
+    let (server, _) = home("pull").await?;
+    let proxy = proxy_on(&server, None).await?;
+    let blog = installed(&app, "Blog", "8080:80").await?;
+    let notes = service("Notes", "").await?;
+    let deploy_beside = async |hostname: &str, port: i64| -> laravel::Result<Deployment> {
+        let calls = blog.calls().len();
+        blog.put("hold", "^pull");
+        let started = deploys::start(&blog.service().await?, Action::Deploy, blog.hub()).await?;
+        until(async || Ok(blog.calls()[calls..].iter().any(|call| call.starts_with("pull")))).await?;
+        assert!(is_free(&notes, u16::try_from(port).unwrap()).await?);
+        name(&notes, &proxy, hostname, port).await?;
+        blog.take("hold");
+        blog.ended(started.id).await
+    };
+
+    let failed = deploy_beside("notes.lan", 8080).await?;
+    assert_eq!(failed.status, "failed", "{failed:?}");
+    let refusal =
+        "Port 8080 on home belongs to Notes: its name notes.lan leads there. Write 8081:80 under ports of web.";
+    assert!(log(&failed).contains(refusal), "{failed:?}");
+    assert!(
+        blog.calls().iter().all(|call| !call.starts_with("start")),
+        "{:?}",
+        blog.calls()
+    );
+    assert!(blog.containers().is_empty(), "{:?}", blog.containers());
+
+    // Another port is nobody's business.
+    ServiceDomain::query().delete().await?;
+    let good = deploy_beside("other.lan", 8090).await?;
+    assert_eq!(good.status, "succeeded", "{good:?}");
+
+    Ok(())
+}
+
 /// Both rows are older than the rule that keeps two services off one port.
 #[laravel::test]
 async fn who_has_a_port_on_one_address_leaves_its_holder_the_others(_app: Application) -> laravel::Result<()> {

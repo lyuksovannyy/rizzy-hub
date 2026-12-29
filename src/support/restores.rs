@@ -8,19 +8,23 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use hub_ops::proxy::Protocol;
 use hub_ops::{Action, Containers, Standstill, archive};
 use laravel::db;
 use laravel::model::update;
 use laravel::task;
 
 use crate::config::hub::Hub;
-use crate::models::{Backup, Database, DatabaseBackup, Deployment, S3Destination, Server, Service};
+use crate::models::{
+    Backup, Database, DatabaseBackup, Deployment, S3Destination, Server, Service, ServiceDomain, parse_env,
+};
 use crate::support::backup_compare::{self, Level};
 use crate::support::backups::{self, archive_path, copies_in_order, human_size};
 use crate::support::database_backups;
 use crate::support::deploys::{self, End, Ending, Left, Trigger};
 use crate::support::operations::{self, BEAT};
-use crate::support::{databases, proxy_ports, rollout_recovery};
+use crate::support::proxy_ports::{self, Finding};
+use crate::support::{databases, rollout_recovery};
 
 /// Restores a backup onto `server` (None = the hub's own machine) and deploys the service there.
 /// Restoring onto another server moves the service once all of it is there; whatever still runs on
@@ -121,7 +125,8 @@ async fn run(
         made: Vec::new(),
         swapped: None,
     };
-    let outcome = restoring.attempt().await;
+    // Boxed, and so are its large parts: together they would not fit on a thread's stack.
+    let outcome = Box::pin(restoring.attempt()).await;
     let _ = tokio::fs::remove_dir_all(&restoring.workdir).await;
     if let Err(error) = outcome {
         let is_lost = deploys::keep(&deployment).await.is_err();
@@ -183,6 +188,18 @@ async fn move_to(
         if let Some(reason) = gives_up {
             rollout_recovery::abandon(service, reason).await?;
         }
+        // A deploy from before the hub wrote down where it ran something says nothing about the machine
+        // the service comes to, and a file that says nothing holds no port.
+        let presumed = Deployment::query()
+            .filter(Deployment::service_id.eq(service.id))
+            .filter(Deployment::server_id.is_null())
+            .filter(Deployment::compose.is_null())
+            .filter(Deployment::action.eq("deploy"));
+        update!(presumed {
+            presumed_compose: Some(""),
+            presumed_env: None::<String>,
+        })
+        .await?;
         let row = Service::query().filter(Service::id.eq(service.id));
         update!(row { server_id }).await?;
 
@@ -229,7 +246,7 @@ struct Restoring<'a> {
 impl Restoring<'_> {
     async fn attempt(&mut self) -> Result<(), String> {
         // Before anybody waits for a download in vain.
-        self.check_ports().await?;
+        Box::pin(self.check_ports()).await?;
         let volumes: Vec<String> = self.backup.volume_names().into_iter().map(str::to_owned).collect();
         tokio::fs::create_dir_all(&self.workdir)
             .await
@@ -338,22 +355,46 @@ impl Restoring<'_> {
     }
 
     /// Whether the deploy that follows would be refused for its ports, or could not read the file. By then
-    /// the containers are gone, so that is asked while they still run.
+    /// the containers are gone, so that is asked while they still run. On another machine its names lead to
+    /// whoever has their ports there, also where it publishes none of them.
     async fn check_ports(&self) -> Result<(), String> {
         let mut service = Service::find_or_fail(self.service.id)
             .await
             .map_err(|e| e.to_string())?;
         service.server_id = self.server_id;
-        let links = databases::links(&service).await.map_err(|e| e.to_string())?;
-        let stack = links.stack(&service).map_err(|e| e.to_string())?;
-        let refusals = Box::pin(proxy_ports::refusals(&service, &stack))
+        let (compose, env) = Box::pin(deploys::brought_up_to_date(&service))
             .await
             .map_err(|e| e.to_string())?;
-
-        match refusals.is_empty() {
-            true => Ok(()),
-            false => Err(refusals.join(" ")),
+        service.compose = compose;
+        let links = databases::links(&service).await.map_err(|e| e.to_string())?;
+        let stack = links
+            .stack_from(&service, &service.compose, parse_env(&env))
+            .map_err(|e| e.to_string())?;
+        deploys::check_ports(&service, &stack).await?;
+        if !self.moves {
+            return Ok(());
         }
+
+        let names = ServiceDomain::query()
+            .filter(ServiceDomain::service_id.eq(service.id))
+            .filter(ServiceDomain::managed.eq(false))
+            .order_by(ServiceDomain::id.asc());
+        for name in names.get().await.map_err(|e| e.to_string())? {
+            let Some((port, protocol)) = u16::try_from(name.port).ok().zip(Protocol::parse(&name.protocol)) else {
+                continue;
+            };
+            let found = Box::pin(proxy_ports::finding_for_name(&service, port, protocol, None))
+                .await
+                .map_err(|e| e.to_string())?;
+            if let Some(finding) = found.filter(Finding::is_error) {
+                return Err(format!(
+                    "{} The name {} would lead there: give it another port first.",
+                    finding.message, name.hostname
+                ));
+            }
+        }
+
+        Ok(())
     }
 
     /// Holds the backup, and what the deploy after it needs, against the service as it is saved at this
@@ -373,7 +414,7 @@ impl Restoring<'_> {
             ));
         }
 
-        self.check_ports().await
+        Box::pin(self.check_ports()).await
     }
 
     /// Stops what runs, or would start again by itself, and answers with every container the service
@@ -673,6 +714,57 @@ mod tests {
 
     use super::*;
     use crate::models::Project;
+
+    /// What it ran before the hub noted where says nothing about the machine it comes to.
+    #[laravel::test(app = crate::testing::create)]
+    async fn a_service_that_moves_brings_no_port_it_is_only_presumed_to_have(_app: Application) -> laravel::Result<()> {
+        let project = create!(Project { name: "Lab" }).await?;
+        let nas = create!(Server {
+            name: "nas",
+            host: "nas.test",
+            username: "podman",
+            public_key: "ssh-ed25519 test",
+            wg_address: Some("10.213.7.3"),
+        })
+        .await?;
+        let on_port = |port: u16| format!("services: {{web: {{image: x, ports: ['{port}:80']}}}}");
+        let service = async |name: &str, server_id: Option<u64>, port: u16| {
+            create!(Service {
+                project: &project,
+                server_id,
+                name,
+                app_name: Service::app_name_for(name),
+                compose: on_port(port),
+            })
+            .await
+        };
+        let notes = service("Notes", Some(nas.id), 8080).await?;
+        let mut blog = service("Blog", None, 8081).await?;
+        create!(Deployment {
+            service: &blog,
+            action: "deploy",
+            status: "succeeded",
+            presumed_compose: Some(on_port(8080)),
+        })
+        .await?;
+        let refusals = async || proxy_ports::refusals(&notes, &notes.stack()?).await;
+
+        let mut restore = deploys::record_queued(&blog, "restore", Trigger::Manual).await?;
+        assert!(move_to(&mut blog, Some(nas.id), &restore, None).await?);
+        assert!(deploys::end(&mut restore, Ok(()), String::new()).await?);
+        assert_eq!(refusals().await?, Vec::<String>::new());
+        create!(Deployment {
+            service: &blog,
+            server_id: Some(nas.id),
+            action: "deploy",
+            status: "failed",
+            compose: Some(on_port(8081)),
+        })
+        .await?;
+        assert_eq!(refusals().await?, Vec::<String>::new());
+
+        Ok(())
+    }
 
     /// The hub was paused, say, and another of its processes took the restore for dead.
     #[laravel::test(app = crate::testing::create)]

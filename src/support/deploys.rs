@@ -26,11 +26,12 @@ use crate::support::backup_identity::{Repository, Running};
 use crate::support::git::{self, Reader};
 pub use crate::support::operations::runner;
 use crate::support::operations::{self, BEAT, CUT_OFF};
+use crate::support::proxy_ports::{self, Finding};
 use crate::support::rollbacks::{self, Rollback};
 use crate::support::rollouts::{self, Phase, Way};
 use crate::support::{
     agents, authentik, backups, catalog, container_icons, databases, forgejo, guards, image_updates, outposts, proxies,
-    proxy_logs, proxy_ports, sso_wiring,
+    proxy_logs, sso_wiring,
 };
 
 const MAX_LOG: usize = 256 * 1024;
@@ -1321,7 +1322,7 @@ pub(crate) async fn follow_up(hub: &Hub, service: &Service, deployment: &mut Dep
         Ok(None) => {}
         Err(error) => append_log(deployment, &format!("! WireGuard name: {error}")).await?,
     }
-    match proxies::follow_ports(hub, service, deployment).await {
+    match Box::pin(proxies::follow_ports(hub, service, deployment)).await {
         Ok(Some(report)) => append_log(deployment, &report).await?,
         Ok(None) => {}
         Err(error) => append_log(deployment, &format!("! WireGuard name: {error}")).await?,
@@ -1402,12 +1403,9 @@ async fn attempt(
     keep(deployment).await?;
     remember(service, source, deployment).await?;
     stop_if_asked(deployment, progress, "the first step").await?;
-    let stack = stack_to_deploy(service).await?;
-    let findings = Box::pin(proxy_ports::findings(service, &stack, &service.compose))
-        .await
-        .map_err(|e| e.to_string())?;
-    for warning in findings.iter().filter(|finding| !finding.is_error()) {
-        progress.log.push_str(&format!("! {}\n", warning.message));
+    let (stack, doubts) = stack_to_deploy(service).await?;
+    for doubt in doubts {
+        progress.log.push_str(&format!("! {doubt}\n"));
     }
     guards::close_before(hub, service, action, Some(&stack)).await?;
 
@@ -1523,6 +1521,22 @@ async fn bring_up_to_date(service: &mut Service, hub: &Hub, log: &mut String) ->
     }
 
     Ok(())
+}
+
+/// The service's file and variables as `bring_up_to_date` would leave them, as far as its ports go.
+/// Writes nothing, so a restore can ask for another machine than the service is on.
+pub(crate) async fn brought_up_to_date(service: &Service) -> laravel::Result<(String, String)> {
+    if let Some(current) = agents::current(service).await? {
+        return Ok(current);
+    }
+
+    Ok(match catalog::due(service).await?.0 {
+        Some(due) => (due.compose, due.env),
+        None => (
+            service.compose.clone(),
+            service.env.as_deref().cloned().unwrap_or_default(),
+        ),
+    })
 }
 
 async fn append_log(deployment: &mut Deployment, line: &str) -> laravel::Result<()> {
@@ -1678,22 +1692,45 @@ fn short(commit: &str) -> &str {
 }
 
 /// What a deploy starts, ports bound to the machine's own address. Everything that decides about
-/// a deploy has to look at this one: it knows the variables of the project's databases.
-async fn stack_to_deploy(service: &Service) -> Result<Stack, String> {
+/// a deploy has to look at this one: it knows the variables of the project's databases. With it comes
+/// what is doubtful about its ports.
+async fn stack_to_deploy(service: &Service) -> Result<(Stack, Vec<String>), String> {
     let links = databases::links(service).await.map_err(|e| e.to_string())?;
     let mut stack = links.stack(service).map_err(|e| e.to_string())?;
-    let refusals = Box::pin(proxy_ports::refusals(service, &stack))
-        .await
-        .map_err(|e| e.to_string())?;
-    if !refusals.is_empty() {
-        return Err(refusals.join(" "));
-    }
+    let doubts = check_ports(service, &stack).await?;
     stack.check_environments().map_err(|e| e.to_string())?;
     if let Some(address) = proxies::upstream(service).await.map_err(|e| e.to_string())? {
         stack.bind_ports_to(address);
     }
 
-    Ok(stack)
+    Ok((stack, doubts))
+}
+
+/// Refuses `stack`, read from `service.compose`, when somebody else has one of its ports. Answers with
+/// what is only doubtful.
+pub(crate) async fn check_ports(service: &Service, stack: &Stack) -> Result<Vec<String>, String> {
+    let (errors, doubts): (Vec<_>, Vec<_>) = Box::pin(proxy_ports::findings(service, stack, &service.compose))
+        .await
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .partition(Finding::is_error);
+    let said = |findings: Vec<Finding>| findings.into_iter().map(|finding| finding.message).collect::<Vec<_>>();
+
+    match errors.is_empty() {
+        true => Ok(said(doubts)),
+        false => Err(said(errors).join(" ")),
+    }
+}
+
+/// `check_ports` for a deploy that has everything ready: a pull or a build takes long enough for somebody
+/// to get one of its ports.
+pub(crate) async fn check_ports_again(service: &Service) -> Result<(), String> {
+    let links = databases::links(service).await.map_err(|e| e.to_string())?;
+    // It could be read when the deploy began, and that is what is deployed.
+    match links.stack(service) {
+        Ok(stack) => check_ports(service, &stack).await.map(drop),
+        Err(_) => Ok(()),
+    }
 }
 
 /// What a stop or a removal is about to do on the service's machine.
