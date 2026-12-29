@@ -1564,6 +1564,20 @@ async fn an_images_check_says_nothing_about_a_job(app: Application) -> laravel::
     assert!(!log(&deployed).contains("healthy"), "{}", log(&deployed));
     assert!(log(&deployed).contains("▸ Watch web for 0 s\n"), "{}", log(&deployed));
 
+    // One that still works when the deploy ends is not cut short by it, on a first deploy or later.
+    let wiki = Wiki::new(&app).await?;
+    wiki.save_compose("one", &format!("{ALONE}    restart: 'no'\n")).await?;
+    for _ in 0..2 {
+        let web = wiki.image("web");
+        wiki.put("checks", &web);
+        wiki.put("sick", &web);
+
+        let deployed = wiki.deploy().await?;
+
+        assert_eq!(deployed.status, "succeeded", "{}", log(&deployed));
+        assert_eq!(wiki.runs("web"), Some(web), "{}", log(&deployed));
+    }
+
     Ok(())
 }
 

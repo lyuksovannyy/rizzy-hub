@@ -119,6 +119,10 @@ pub struct New {
     /// It has to run, and is no job that may have ended by now.
     #[serde(default)]
     pub stays: bool,
+    /// A health check proves it. The engine may check others too, as a job made from an app's image,
+    /// and what that says means nothing.
+    #[serde(default)]
+    pub checked: bool,
     /// How often its engine had started it again when it was proven.
     #[serde(default)]
     pub restarts: i64,
@@ -434,6 +438,7 @@ pub(crate) async fn roll_out(
             .await
             .map_err(|e| e.to_string())?;
         made = Box::pin(rolling.create(&plan, can_change_restart)).await?;
+        let checked = plan.checked(&rolling.stack, &made);
         held.new = made
             .iter()
             .zip(&plan.changes)
@@ -446,6 +451,7 @@ pub(crate) async fn roll_out(
                     .services
                     .iter()
                     .any(|service| service.name == change.service && rollout::is_to_stay(&rolling.stack, service)),
+                checked: checked.contains(&change.service),
                 restarts: 0,
             })
             .collect();
@@ -459,7 +465,6 @@ pub(crate) async fn roll_out(
         held.phase = Phase::Switch;
         held.old = turns.iter().flat_map(|turn| &turn.aside).map(Old::from).collect();
         hold(deployment, &held).await?;
-        let checked = plan.checked(&rolling.stack, &made);
         let mut switched = Box::pin(rolling.switch(&mut held, &old, checked, turns, can_change_restart)).await?;
         let interruptions = std::mem::take(&mut switched.interruptions);
         Box::pin(rolling.prove(&plan, &made, switched, &mut held.new)).await?;
@@ -1814,7 +1819,7 @@ async fn look_again(
             lost.gone.push(new.service.clone());
             continue;
         };
-        let is_unwell = now.up && now.unhealthy;
+        let is_unwell = new.checked && now.up && now.unhealthy;
         let is_fine = now.up && !new.failed_since(now) || !new.stays;
         if now.name == name || now.paused || is_fine && !is_unwell {
             continue;
