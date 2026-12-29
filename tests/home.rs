@@ -228,6 +228,52 @@ async fn a_locked_startpage_shows_the_hubs_real_numbers(app: Application) -> lar
 }
 
 #[laravel::test]
+async fn a_failed_deploy_stays_on_the_startpage_until_its_service_got_over_it(app: Application) -> laravel::Result<()> {
+    let session = signed_in(&app).await?;
+    let project = create!(Project { name: "Lab" }).await?;
+    let mut services = Vec::new();
+    for name in ["broken", "recovered", "busy"] {
+        let service = create!(Service {
+            project: &project,
+            name,
+            app_name: format!("{name}-abc123"),
+            compose: "",
+        })
+        .await?;
+        services.push(service);
+    }
+    let [broken, recovered, busy] = &services[..] else {
+        unreachable!()
+    };
+    let runs = [
+        (broken, "failed"),
+        (broken, "failed"),
+        (recovered, "failed"),
+        (recovered, "succeeded"),
+    ];
+    for (service, status) in runs.into_iter().chain([(busy, "succeeded"); 8]) {
+        create!(Deployment {
+            service,
+            action: "deploy",
+            status,
+        })
+        .await?;
+    }
+
+    // The eight newest, then the one failure that nothing made up for, once.
+    app.get("/")
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .has_count("deployments", 9)
+        .equals("deployments.7.service.name", "busy")
+        .equals("deployments.8.service.name", "broken")
+        .equals("deployments.8.status", "failed");
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn the_startpage_gets_the_status_of_every_service(app: Application) -> laravel::Result<()> {
     let session = signed_in(&app).await?;
     let project = create!(Project { name: "Lab" }).await?;

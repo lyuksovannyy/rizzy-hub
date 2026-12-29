@@ -2,6 +2,7 @@ use hub_ops::host::Usage;
 use hub_ops::{Container, Service, host};
 use laravel::auth::Authenticated;
 use laravel::config::Section;
+use laravel::db::{self, col};
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use laravel::time::{Timestamp, ToSpan};
@@ -216,12 +217,29 @@ async fn deploys_per_day() -> laravel::Result<Vec<u64>> {
     Ok(days)
 }
 
+/// The newest ones, then every older failure its service has not got over: one must not drop out
+/// because other services deployed since.
 async fn recent_deployments() -> laravel::Result<Vec<serde_json::Value>> {
-    let deployments = Deployment::query()
+    let mut deployments = Deployment::query()
         .order_by(Deployment::id.desc())
         .limit(8)
         .get()
         .await?;
+    if let Some(oldest) = deployments.last() {
+        // A later failure of the same service stands for the ones before it.
+        let settled = db::table("deployments as later")
+            .filter(col("later.service_id").eq(col("deployments.service_id")))
+            .filter(col("later.id").gt(col("deployments.id")))
+            .filter(col("later.status").is_in(["succeeded", "failed"]));
+        let failed = Deployment::query()
+            .filter(Deployment::id.lt(oldest.id))
+            .filter(Deployment::status.eq("failed"))
+            .filter(!db::exists(settled))
+            .order_by(Deployment::id.desc())
+            .get()
+            .await?;
+        deployments.extend(failed);
+    }
     let ids: Vec<u64> = deployments.iter().map(|d| d.service_id).collect();
     let services = HubService::query().filter(HubService::id.is_in(ids)).get().await?;
     let project_ids: Vec<u64> = services.iter().map(|s| s.project_id).collect();
