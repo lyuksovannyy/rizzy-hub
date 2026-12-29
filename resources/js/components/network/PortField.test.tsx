@@ -1,0 +1,80 @@
+import { renderToStaticMarkup } from 'react-dom/server';
+import { beforeEach, expect, test, vi } from 'vite-plus/test';
+
+import PortField from '@/components/network/PortField';
+import { Autocomplete } from '@/components/ui/base/autocomplete';
+import { elementsIn, stage } from '@/test/stage';
+import type { PortFinding } from '@/types/ports';
+
+const staged = vi.hoisted(() => ({ on: false }));
+vi.mock('react', async (original) => {
+    const real = await original<Record<string, unknown>>();
+    const { hooks } = await import('@/test/stage');
+    const either = Object.entries(hooks).map(([name, hook]) => [
+        name,
+        (...given: never[]) => ((staged.on ? hook : real[name]) as (...given: never[]) => unknown)(...given),
+    ]);
+    return { ...real, ...Object.fromEntries(either) };
+});
+beforeEach(() => {
+    staged.on = false;
+});
+
+const taken: PortFinding = {
+    severity: 'error',
+    service: null,
+    other: null,
+    line: null,
+    block_line: null,
+    port: 80,
+    message: 'Port 80 on home belongs to the proxy.',
+};
+type Props = Parameters<typeof PortField>[0];
+const field = (props: Partial<Props> = {}) => ({
+    value: '80',
+    onChange: () => {},
+    ports: [],
+    isRead: true,
+    protocol: 'http' as const,
+    finding: null,
+    ...props,
+});
+const drawn = (props?: Partial<Props>) => renderToStaticMarkup(<PortField {...field(props)} />);
+/** What stands under the field, without what is only read out. */
+const lines = (html: string) =>
+    [...html.matchAll(/<p (?!role="status")[^>]*>(.*?)<\/p>/g)].map(([, line]) => line.replace(/<[^>]+>/g, ''));
+
+test('one line stands under the field', () => {
+    const ports = ['8080:80'];
+    expect(lines(drawn({ value: '8080:81', ports, finding: taken }))).toEqual(['The Compose file publishes 8080:80.']);
+    expect(lines(drawn({ value: '8080:81', ports, error: 'No.' }))).toEqual(['No.']);
+    expect(lines(drawn({ finding: taken }))).toEqual([taken.message]);
+    expect(lines(drawn({ value: '' }))).toEqual([expect.stringContaining('One number means both.')]);
+});
+
+test('a taken port hides the advice to publish it', () => {
+    expect(drawn()).toContain('under ports and deploy');
+    expect(drawn({ finding: taken })).not.toContain('under ports and deploy');
+});
+
+test('the refusal of a save is not said twice', () => {
+    expect(drawn({ finding: taken }).split(taken.message)).toHaveLength(3);
+    const refused = drawn({ finding: taken, error: taken.message });
+    expect(refused.split(taken.message)).toHaveLength(2);
+    expect(refused).toContain('<p role="status" class="sr-only"></p>');
+});
+
+test('an error marks the field once it is left', () => {
+    staged.on = true;
+    let finding = taken;
+    const draw = stage(() => PortField(field({ finding })));
+    const input = () => elementsIn(draw()).find(({ type }) => type === Autocomplete)!.props;
+
+    expect(input()['aria-invalid']).toBe(true);
+    input().onChange('80');
+    expect(input()['aria-invalid']).toBeUndefined();
+    input().onBlur();
+    expect(input()['aria-invalid']).toBe(true);
+    finding = { ...taken, severity: 'warning' };
+    expect(input()['aria-invalid']).toBeUndefined();
+});

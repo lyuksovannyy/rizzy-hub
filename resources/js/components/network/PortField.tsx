@@ -1,9 +1,11 @@
-import { useId } from 'react';
+import { useId, useState } from 'react';
 
 import type { Protocol } from '@/components/network/hosts';
+import PortFindingLine from '@/components/network/PortFindingLine';
 import { offeredPorts, settlePort } from '@/components/network/ports';
 import { Autocomplete } from '@/components/ui/base/autocomplete';
 import { inWords, useFieldError } from '@/lib/fieldErrors';
+import type { PortFinding } from '@/types/ports';
 
 /** The port of a service, as a pair like in a Compose file. Leaving it fills in the half that wasn't typed. */
 export default function PortField({
@@ -12,6 +14,7 @@ export default function PortField({
     ports,
     isRead,
     protocol,
+    finding,
     error: given,
 }: {
     value: string;
@@ -21,10 +24,14 @@ export default function PortField({
     /** Whether the hub has said what that is; until then an empty list means nothing. */
     isRead: boolean;
     protocol: Protocol;
+    /** What the hub has against the port as it is typed. */
+    finding: PortFinding | null;
     error?: string;
 }) {
     const id = useId();
+    const lineId = `${id}-line`;
     const [error, changed] = useFieldError(given);
+    const [typing, setTyping] = useState(false);
     const settled = settlePort(value, ports, protocol);
     const offered = offeredPorts(ports, protocol);
     const contradiction = settled?.contradicts;
@@ -34,6 +41,9 @@ export default function PortField({
             : settled && isRead && !settled.isPublished
               ? `doesn’t publish ${settled.pair.split(':')[0]} yet`
               : null;
+
+    // Not while a digit is still to come: 80 is on the way to 8080.
+    const isTaken = finding?.severity === 'error' && !contradiction && !typing;
 
     return (
         <div>
@@ -45,14 +55,18 @@ export default function PortField({
                 name="port"
                 inputMode="text"
                 placeholder="8080:80"
-                aria-invalid={error ? true : undefined}
-                aria-describedby={`${error ? `${id}-error ` : ''}${id}-hint`}
+                aria-invalid={error || isTaken ? true : undefined}
+                aria-describedby={lineId}
                 value={value}
                 onChange={(typed) => {
                     changed();
+                    setTyping(true);
                     onChange(typed);
                 }}
-                onBlur={() => settled && settled.pair !== value && onChange(settled.pair)}
+                onBlur={() => {
+                    setTyping(false);
+                    if (settled && settled.pair !== value) onChange(settled.pair);
+                }}
                 listLabel="Published ports"
                 toggle={offered.length > 0}
                 options={offered.map((pair) => ({
@@ -60,13 +74,14 @@ export default function PortField({
                     content: <span className="font-mono">{pair}</span>,
                 }))}
             />
-            {error && (
-                <p id={`${id}-error`} role="alert" className="error">
+            {error ? (
+                <p id={lineId} role="alert" className="error">
                     {inWords(error, 'Service port', 'Type', '8080:80')}
                 </p>
-            )}
-            {!(error && contradiction) && (
-                <p id={`${id}-hint`} className="mt-1.5 text-xs text-fg-muted">
+            ) : finding && !contradiction ? (
+                <PortFindingLine id={lineId} finding={finding} />
+            ) : (
+                <p id={lineId} className="mt-1.5 text-xs text-fg-muted">
                     {contradiction
                         ? `The Compose file publishes ${contradiction}.`
                         : lacking
@@ -74,6 +89,10 @@ export default function PortField({
                           : 'The port on its machine, then the one in the container. One number means both.'}
                 </p>
             )}
+            {/* Always there, or its first words would not be read. A refusal is read out by itself. */}
+            <p role="status" className="sr-only">
+                {error || contradiction ? '' : finding?.message}
+            </p>
         </div>
     );
 }

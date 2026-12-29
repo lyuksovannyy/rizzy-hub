@@ -10,8 +10,10 @@ import type { Host, Protocol } from '@/components/network/hosts';
 import { useMiddlewares } from '@/components/network/MiddlewareFields';
 import PortField from '@/components/network/PortField';
 import { offeredPorts, pairOf } from '@/components/network/ports';
+import PublicPortField from '@/components/network/PublicPortField';
 import { useCloudflare } from '@/components/network/useCloudflare';
 import { useHostnames } from '@/components/network/useHostnames';
+import { usePortCheck } from '@/components/network/usePortCheck';
 import SelectField from '@/components/ui/SelectField';
 import { reachFor } from '@/lib/reach';
 
@@ -30,16 +32,19 @@ export function DomainForm({
     onCreating: (creating: boolean) => void;
     onClose: () => void;
 }) {
+    const named = { ...service, internal_host: service.internal_host ?? null };
     const { options, failed } = useHostnames(machine, service.uuid, { host });
     const [protocol, setProtocol] = useState<Protocol>(host?.protocol ?? 'http');
     const [hostname, setHostname] = useState(host?.hostname ?? '');
     // Until somebody types one it is the only port there is, if there is only one.
     const [typedPort, setTypedPort] = useState(host ? pairOf(host) : null);
+    const [publicPort, setPublicPort] = useState(String(host?.public_port ?? ''));
     const ports = options?.ports ?? [];
     const offered = offeredPorts(ports, protocol);
     const port = typedPort ?? (offered.length === 1 ? offered[0] : '');
     const reach = host?.scope ?? reachFor(hostname);
     const raw = protocol !== 'http';
+    const check = usePortCheck(named, { port, protocol, publicPort, hostname, options, host });
     const [proxiedError, setProxiedError] = useState<string>();
     const { proxied, mark, note, noteId } = useCloudflare({ hostname, protocol, options, host, error: proxiedError });
     const middlewares = useMiddlewares({ host, protocol, proxied, onCreating });
@@ -68,7 +73,7 @@ export function DomainForm({
                             />
                         ) : (
                             <HostnameField
-                                service={{ ...service, internal_host: service.internal_host ?? null }}
+                                service={named}
                                 options={options}
                                 failed={failed}
                                 value={hostname}
@@ -104,17 +109,14 @@ export function DomainForm({
                                 ports={ports}
                                 isRead={options !== null}
                                 protocol={protocol}
+                                finding={check.finding}
                                 error={errors.port}
                             />
                             {raw && (
-                                <Field
-                                    label="Public port (optional)"
-                                    name="public_port"
-                                    type="number"
-                                    min={1}
-                                    max={65535}
-                                    defaultValue={host?.public_port}
-                                    placeholder="same as the service port"
+                                <PublicPortField
+                                    value={publicPort}
+                                    onChange={setPublicPort}
+                                    finding={check.public_finding}
                                     error={errors.public_port}
                                 />
                             )}
