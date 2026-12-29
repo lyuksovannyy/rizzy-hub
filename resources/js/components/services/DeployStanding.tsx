@@ -17,7 +17,10 @@ export function FailureReason({ reason }: { reason: string }) {
     );
 }
 
-/** Whether the ports of the saved file are why it failed: then the whole sentence stands under the text. */
+/**
+ * Whether what is said under the Compose text, whose `ports` these are, is why it failed. A draft that dealt
+ * with it, or that can't be read, says nothing there.
+ */
 export const isAboutPorts = (latest: LatestDeployment | null, ports: PortFinding[]) =>
     ports.some(({ severity, message }) => severity === 'error' && latest?.reason?.includes(message));
 

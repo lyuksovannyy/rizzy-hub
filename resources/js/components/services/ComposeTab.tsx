@@ -6,12 +6,10 @@ import EnvironmentText from '@/components/services/compose/EnvironmentText';
 import RepositoryFiles from '@/components/services/compose/RepositoryFiles';
 import ServiceBlocks from '@/components/services/compose/ServiceBlocks';
 import SourceCard from '@/components/services/compose/SourceCard';
-import { useComposeBlocks } from '@/components/services/compose/useComposeBlocks';
-import type { StackInfo } from '@/components/services/shared';
+import type { ComposeBlocks } from '@/components/services/compose/useComposeBlocks';
 import type { ServiceTexts } from '@/components/services/useServiceTexts';
 import type { EngineChoice } from '@/lib/engines';
 import type { GitProvider, GitSource, ProjectService } from '@/types';
-import type { ComposeBlock } from '@/types/compose';
 import type { ImageStandings } from '@/types/maintenance';
 
 /** Where the Compose file comes from, the services in it, its whole text, and the environment. */
@@ -19,23 +17,20 @@ export default function ComposeTab({
     service,
     texts,
     undeployed,
-    blocks,
-    stack,
+    read,
     updates,
     busy,
     variables,
     engines,
     git,
     providers,
-    active,
 }: {
     service: ProjectService;
     texts: ServiceTexts;
     /** What is saved isn't what runs. */
     undeployed: boolean;
-    /** The services of the saved file. */
-    blocks: ComposeBlock[];
-    stack: StackInfo;
+    /** What the hub reads in the Compose file as it is typed. */
+    read: ComposeBlocks;
     updates: ImageStandings;
     /** Something is going on with the service. */
     busy: boolean;
@@ -43,15 +38,7 @@ export default function ComposeTab({
     engines: EngineChoice[];
     git: GitSource | null;
     providers: GitProvider[];
-    /** Whether the tab is the open one. */
-    active: boolean;
 }) {
-    const read = useComposeBlocks({
-        service: service.uuid,
-        texts,
-        saved: { blocks, warnings: stack.warnings, ports: stack.ports, error: stack.error },
-        active,
-    });
     const [note, setNote] = useState<string | null>(null);
     const [showsEnvironment, setShowsEnvironment] = useState(false);
     const edited = texts.dirty.compose || texts.dirty.env;

@@ -1,4 +1,6 @@
-import { FindingSign, findingTone } from '@/components/network/PortFindingLine';
+import { useId, useState } from 'react';
+
+import { FindingSign, findingTone, spoken } from '@/components/network/PortFindingLine';
 import { cn } from '@/lib/utils';
 import type { PortFinding } from '@/types/ports';
 
@@ -32,13 +34,20 @@ export default function PortFindings({
     lineOf: (finding: PortFinding) => number | null;
     onLine: (line: number) => void;
 }) {
+    const id = useId();
     const ordered = inOrder(findings);
+    const said = ordered.map(spoken);
+    /** What was read out so far: a region says all it holds again when any of it changes. */
+    const [heard, setHeard] = useState({ all: [] as string[], news: '' });
+    if (said.join('\n') !== heard.all.join('\n')) {
+        setHeard({ all: said, news: said.filter((words) => !heard.all.includes(words)).join(' ') });
+    }
 
     return (
         <>
             {/* Always there, or its first words would not be read. Without the lines: every Enter above a port moves them. */}
             <p role="status" className="sr-only">
-                {ordered.map(({ message }) => message).join(' ')}
+                {heard.news}
             </p>
             {ordered.length > 0 && (
                 <ul aria-label="Ports" className="mt-3 space-y-2 text-sm">
@@ -63,6 +72,7 @@ export default function PortFindings({
                                     {line !== null && (
                                         <button
                                             type="button"
+                                            aria-describedby={`${id}-${index}`}
                                             className="tap self-baseline font-medium tabular-nums underline underline-offset-2"
                                             onClick={() => onLine(line)}
                                         >
@@ -71,6 +81,7 @@ export default function PortFindings({
                                     )}
                                 </span>
                                 <span
+                                    id={`${id}-${index}`}
                                     className={cn(
                                         'min-w-0',
                                         line !== null && 'max-sm:pl-5.5 max-sm:pointer-coarse:-mt-2.5',

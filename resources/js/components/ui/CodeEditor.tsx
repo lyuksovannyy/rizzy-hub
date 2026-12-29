@@ -24,6 +24,8 @@ export interface EditorHandle {
     replace(text: string): void;
     /** Puts the cursor on a line, from 1, and shows it. A line past the end means the last one. */
     reveal(line: number): void;
+    /** Puts the keyboard into it, where the cursor is. */
+    focus(): void;
 }
 
 /** A line to mark: something under the editor says what is wrong with it. */
@@ -125,6 +127,7 @@ function PlainEditor({
                 if (plain.current) plain.current.value = text;
                 onChange?.(text);
             },
+            focus: () => plain.current?.focus(),
             reveal: (line) => {
                 const field = plain.current;
                 if (!field) return;

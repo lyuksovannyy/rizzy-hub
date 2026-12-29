@@ -26,6 +26,18 @@ export interface Read {
 
 type Texts = Pick<ComposeAnswer, 'compose' | 'env'>;
 
+/** An answer, the texts it is about, and what else it was given from. */
+type Known = Read & Texts & Around;
+interface Around {
+    /** Goes up when a text is put in by anything but its editor. */
+    put: number;
+    /** What the hub has against the saved file: something else has changed when this does. */
+    against: string;
+}
+
+const isAbout = (read: Known | null, { compose, env }: Texts, against: string): read is Known =>
+    read?.compose === compose && read.env === env && read.against === against;
+
 /** Asks the hub for a change of a Compose file. It stores nothing. */
 export const composeEdit = (service: string, texts: Texts, change: ComposeChange, headers?: Record<string, string>) =>
     postJson<ComposeAnswer>(`/services/${service}/compose-edits`, { ...texts, ...change }, headers);
@@ -77,7 +89,7 @@ export function useComposeBlocks({
     /** Whether anybody sees them. */
     active: boolean;
 }) {
-    const [read, setRead] = useState<(Read & Texts) | null>(null);
+    const [read, setRead] = useState<Known | null>(null);
     const edited = dirty.compose || dirty.env;
     // The saved file's findings stay while somebody types on from it, but a draft that was put in is another text.
     const put = revisions.compose + revisions.env;
@@ -86,10 +98,17 @@ export function useComposeBlocks({
         setRead(null);
         setSavedPut(put);
     }
-    const shown = !edited ? saved : (read ?? (savedPut === put ? saved : { ...saved, ports: NONE }));
-    const last = useRef({ shown, saved, read, edited, compose, env });
+    const against = saved.ports.map(({ message }) => message).join('\n');
+    const answered = isAbout(read, { compose, env }, against);
+    // A text the hub changed itself came with its answer; any other that is put in is not the one that was read.
+    if (edited && answered && read.put !== put) setRead({ ...read, put });
+    const judged = read ?? { ...saved, put: savedPut };
+    const isJudged = judged.put === put || answered;
+    const shown = !edited ? saved : isJudged ? judged : { ...judged, ports: NONE };
+    const now = { shown, saved, read, edited, compose, env, put, against };
+    const last = useRef(now);
     useLayoutEffect(() => {
-        last.current = { shown, saved, read, edited, compose, env };
+        last.current = now;
     });
     const [failures, setFailures] = useState(0);
 
@@ -102,14 +121,13 @@ export function useComposeBlocks({
         [service],
     );
 
-    const answered = read?.compose === compose && read.env === env;
     useEffect(() => {
         if (!active || !edited || answered) return;
         let current = true;
         const wait = setTimeout(
             () => {
                 ask({ compose, env }, { [POLL_HEADER]: '1' })
-                    .then((read) => current && setRead({ ...read, compose, env }))
+                    .then((read) => current && setRead({ ...read, compose, env, put, against }))
                     .catch(() => current && setFailures((count) => count + 1));
             },
             failures > 0 ? AGAIN : PAUSE,
@@ -118,7 +136,7 @@ export function useComposeBlocks({
             current = false;
             clearTimeout(wait);
         };
-    }, [ask, compose, env, edited, answered, active, failures]);
+    }, [ask, compose, env, edited, answered, active, failures, put, against]);
     useEffect(() => setFailures(0), [compose, env]);
 
     return {
@@ -128,14 +146,15 @@ export function useComposeBlocks({
             readCurrent(
                 () => last.current,
                 ({ compose, env }) => {
-                    const { edited, saved, read } = last.current;
+                    const { edited, saved, read, against } = last.current;
                     if (!edited) return saved;
 
-                    return read?.compose === compose && read.env === env ? read : null;
+                    return isAbout(read, { compose, env }, against) ? read : null;
                 },
                 async (texts) => {
                     const read = await ask(texts);
-                    setRead({ ...read, ...texts });
+                    const { compose, env, put, against } = last.current;
+                    if (texts.compose === compose && texts.env === env) setRead({ ...read, ...texts, put, against });
 
                     return read;
                 },
@@ -145,7 +164,8 @@ export function useComposeBlocks({
             setCompose(answer.compose, 'edit');
             if (withEnv) setEnv(answer.env, 'edit');
             const { blocks, warnings, ports, error } = answer;
-            setRead({ blocks, warnings, ports, error, compose: answer.compose, env: withEnv ? answer.env : env });
+            const made = { compose: answer.compose, env: withEnv ? answer.env : env };
+            setRead({ blocks, warnings, ports, error, ...made, put, against });
         },
     };
 }

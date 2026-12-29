@@ -17,7 +17,7 @@ const finding = { severity: 'error', message } as PortFinding;
 
 test('a taken port is said once: under the text, not above it as well', () => {
     expect(isAboutPorts(latest, [finding])).toBe(true);
-    // Another reason, or one that was dealt with since, is said nowhere else.
+    // Another reason, or one that was dealt with since, in a draft too, is said nowhere else.
     expect(isAboutPorts(latest, [])).toBe(false);
     expect(isAboutPorts({ ...latest, reason: 'The image could not be pulled.' }, [finding])).toBe(false);
     expect(isAboutPorts(latest, [{ ...finding, severity: 'warning' }])).toBe(false);

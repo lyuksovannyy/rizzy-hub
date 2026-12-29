@@ -106,6 +106,7 @@ function revealLine(editor: monaco.editor.IStandaloneCodeEditor, line: number, l
     if (top < seen || top + lineHeight > seen + height) {
         editor.setScrollTop(wholeLine(Math.max(0, top - height / 2), lineHeight), monaco.editor.ScrollType.Immediate);
     }
+    editor.setScrollLeft(0, monaco.editor.ScrollType.Immediate);
     editor.setPosition({ lineNumber, column: model.getLineFirstNonWhitespaceColumn(lineNumber) || 1 });
     editor.focus();
     showOnPage(editor.getContainerDomNode(), top - editor.getScrollTop(), lineHeight);
@@ -217,6 +218,7 @@ export default function MonacoEditor({
         () => ({
             text: () => live.current.text,
             replace: (text) => editorRef.current && replaceText(editorRef.current, text),
+            focus: () => editorRef.current?.focus(),
             reveal: (line) => editorRef.current && revealLine(editorRef.current, line, lineHeight),
         }),
         [lineHeight],

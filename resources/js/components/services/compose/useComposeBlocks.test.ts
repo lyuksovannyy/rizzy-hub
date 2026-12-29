@@ -39,6 +39,8 @@ function page(savedText: string, draft = savedText) {
     let saved = savedText;
     let compose = draft;
     let revision = 0;
+    /** What the hub has against the saved file, whatever is typed. */
+    let against = findingsIn(savedText);
     const draw = stage(() =>
         useComposeBlocks({
             service: 'blog',
@@ -48,7 +50,7 @@ function page(savedText: string, draft = savedText) {
                 revisions: { compose: revision, env: 0 },
                 dirty: { compose: compose !== saved, env: false },
             } as ServiceTexts,
-            saved: { blocks: [], warnings: [], ports: findingsIn(saved), error: null },
+            saved: { blocks: [], warnings: [], ports: against, error: null },
             active: true,
         }),
     );
@@ -68,8 +70,15 @@ function page(savedText: string, draft = savedText) {
         },
         save: () => {
             saved = compose;
+            against = findingsIn(saved);
             return ports();
         },
+        /** The page's data came anew, with something else against the saved file. */
+        reload: (findings: PortFinding[]) => {
+            against = findings;
+            return ports();
+        },
+        current: () => draw().current(),
         pause: async () => {
             await vi.advanceTimersByTimeAsync(500);
             return ports();
@@ -111,4 +120,52 @@ test('typing on from the saved file keeps its findings until the hub answers', a
     expect(type('80:80 #')).toEqual([80]);
     expect(type('443:80 ')).toEqual([80]);
     expect(await pause()).toEqual([443]);
+});
+
+test('a text put into the editor over a draft is not judged by that draft', async () => {
+    const { type, put, pause } = page('8085:80 ');
+    type('80:80 ');
+    expect(await pause()).toEqual([80]);
+    expect(put('443:80 ')).toEqual([]);
+    expect(await pause()).toEqual([443]);
+    // From here on it is typed again.
+    expect(type('443:80 #')).toEqual([443]);
+});
+
+test('an answer that typing has overtaken is not shown', async () => {
+    const { type, current, ports } = page('8085:80 ');
+    const answer = vi.mocked(postJson).getMockImplementation()!;
+    type('80:80 ');
+    // Typed on before the hub answers, and what it is asked then stays open.
+    vi.mocked(postJson)
+        .mockImplementationOnce(async (...sent) => {
+            type('8086:80 ');
+            return answer(...sent);
+        })
+        .mockImplementationOnce(() => new Promise(() => {}));
+    void current();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(postJson).toHaveBeenCalledTimes(2);
+    expect(ports()).toEqual([]);
+});
+
+test('a draft is judged again once something else changed about the saved file', async () => {
+    const { type, reload, pause } = page('8085:80 ');
+    type('8086:80 ');
+    await pause();
+    await pause();
+    expect(postJson).toHaveBeenCalledOnce();
+
+    vi.mocked(postJson).mockResolvedValueOnce({
+        compose: '8086:80 ',
+        env: '',
+        blocks: [],
+        warnings: [],
+        ports: [against('8086')],
+        error: null,
+        note: null,
+    });
+    expect(reload([against('8085')])).toEqual([]);
+    expect(await pause()).toEqual([8086]);
 });

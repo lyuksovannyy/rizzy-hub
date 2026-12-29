@@ -13,6 +13,7 @@ afterEach(() => vi.unstubAllGlobals());
 test('the page scrolls by what grows above the text somebody types in, and only then', () => {
     let grown = () => {};
     let top = 400;
+    const watched: object[] = [];
     const editor = {};
     const page = { activeElement: editor as object | null };
     const window = { scrollY: 100, scrollBy: vi.fn(({ top: by }: { top: number }) => (window.scrollY += by)) };
@@ -24,12 +25,17 @@ test('the page scrolls by what grows above the text somebody types in, and only 
             constructor(tell: () => void) {
                 grown = tell;
             }
-            observe() {}
+            observe(element: object) {
+                watched.push(element);
+            }
             disconnect() {}
         },
     );
+    // What stands over the panel moves it without changing its size.
+    const tabs = { parentElement: null };
+    const panel = { parentElement: tabs };
     const card = {
-        parentElement: {},
+        parentElement: panel,
         contains: (element: object | null) => element === editor,
         getBoundingClientRect: () => ({ top: top - window.scrollY }),
     };
@@ -45,6 +51,8 @@ test('the page scrolls by what grows above the text somebody types in, and only 
     top -= 142;
     grown();
     expect(window.scrollY).toBe(158);
+
+    expect(watched).toEqual([panel, tabs]);
 
     page.activeElement = null;
     top += 142;

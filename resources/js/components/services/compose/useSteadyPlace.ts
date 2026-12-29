@@ -9,8 +9,7 @@ import type { RefObject } from 'react';
 export function useSteadyPlace(ref: RefObject<HTMLElement | null>) {
     useEffect(() => {
         const element = ref.current;
-        const around = element?.parentElement;
-        if (!element || !around) return;
+        if (!element) return;
         const place = () => element.getBoundingClientRect().top + window.scrollY;
         let before = place();
         const observer = new ResizeObserver(() => {
@@ -21,7 +20,8 @@ export function useSteadyPlace(ref: RefObject<HTMLElement | null>) {
                 window.scrollBy({ top: moved, behavior: 'instant' });
             }
         });
-        observer.observe(around);
+        // All of them: a move that nobody watched would count at the next change, wherever that is.
+        for (let around = element.parentElement; around; around = around.parentElement) observer.observe(around);
         return () => observer.disconnect();
     }, [ref]);
 }

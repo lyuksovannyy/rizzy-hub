@@ -15,6 +15,7 @@ import type { DomainRow, SignIn } from '@/components/services/DomainsTab';
 import OverviewTab from '@/components/services/OverviewTab';
 import type { ContainersAnswer } from '@/components/services/OverviewTab';
 import LiveStatus from '@/components/services/LiveStatus';
+import { useComposeBlocks } from '@/components/services/compose/useComposeBlocks';
 import DeployDraftDialog from '@/components/services/compose/DeployDraftDialog';
 import { BLANK, stopQuestion } from '@/components/services/shared';
 import type { StackInfo } from '@/components/services/shared';
@@ -191,6 +192,13 @@ export default function ServiceShow({
     // The first card of the Overview says it with its reason.
     const isToldByCard = tab === 'overview' && !blank && latest_deployment?.status === 'failed';
     const [askingDeploy, setAskingDeploy] = useState(false);
+    // Asked about here: a deploy says too what is against the draft.
+    const read = useComposeBlocks({
+        service: service.uuid,
+        texts,
+        saved: { blocks: compose_services, warnings: stack.warnings, ports: stack.ports, error: stack.error },
+        active: tab === 'compose' || askingDeploy,
+    });
     // Mounted once it was opened: the editors are heavy, and their undo survives a look at another tab.
     const [composed, setComposed] = useState(false);
     if (tab === 'compose' && !composed) setComposed(true);
@@ -298,6 +306,7 @@ export default function ServiceShow({
                 open={askingDeploy}
                 texts={texts}
                 blank={blank}
+                ports={texts.dirty.compose || texts.dirty.env ? read.ports : []}
                 onClose={() => setAskingDeploy(false)}
                 onDeploy={deploy}
                 onRefused={() => setTab('compose')}
@@ -322,7 +331,7 @@ export default function ServiceShow({
                         explained={
                             tab === 'deployments'
                                 ? ''
-                                : tab === 'compose' && isAboutPorts(latest_deployment, stack.ports)
+                                : tab === 'compose' && isAboutPorts(latest_deployment, read.ports)
                                   ? 'The reason is under the Compose file.'
                                   : undefined
                         }
@@ -380,15 +389,13 @@ export default function ServiceShow({
                             service={service}
                             texts={texts}
                             undeployed={waitsForDeploy !== null}
-                            blocks={compose_services}
-                            stack={stack}
+                            read={read}
                             updates={updates}
                             busy={busyReason !== null}
                             variables={variables}
                             engines={engines}
                             git={git}
                             providers={git_providers}
-                            active={tab === 'compose'}
                         />
                     </TabPanel>
                 )}
