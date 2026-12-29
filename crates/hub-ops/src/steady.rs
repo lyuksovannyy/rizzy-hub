@@ -79,9 +79,9 @@ pub struct Started {
     pub containers: BTreeMap<String, String>,
     /// Those that a health check proves (`Rollout::checked`).
     pub checked: BTreeSet<String>,
-    /// Those that were never watched and take the place of a container that ran. The first exit of the
-    /// only one without a check is its end: there is nothing it could be waiting for, and an old one
-    /// to go back to.
+    /// Those that were never watched, take the place of a container that ran and ran beside no job that
+    /// others wait for. The first exit of the only one without a check is its end: there is nothing it
+    /// could be waiting for, and an old one to go back to.
     pub replaced: BTreeSet<String>,
     /// When the turn of each came, every changed service with a later one still answered from its old
     /// container (`Turn.settled`). Otherwise the deploy itself may be why one exits.
@@ -169,6 +169,12 @@ impl Started {
             .filter(|service| self.containers.contains_key(&service.name))
             .filter(|service| !self.checked.contains(&service.name) && !is_waited_for(stack, &service.name))
             .collect()
+    }
+
+    /// Whether a job that others wait for is still at work. Another container may need what it does,
+    /// also one that says nothing of it in the file.
+    pub fn has_unfinished_job(&self, stack: &Stack) -> bool {
+        self.containers.keys().any(|service| is_waited_for(stack, service))
     }
 }
 

@@ -226,8 +226,8 @@ impl Switched {
 
     /// Whether a watch would tell something new, and nothing that a container could be missing is still
     /// to come.
-    fn can_be_watched(&self) -> bool {
-        self.has_news && self.is_settled && self.unproven.is_empty()
+    fn can_be_watched(&self, stack: &Stack) -> bool {
+        self.has_news && self.is_settled && self.unproven.is_empty() && !self.started.has_unfinished_job(stack)
     }
 
     fn started(&mut self, stack: &Stack, turn: &Turn, is_healthy: bool, has_replaced: bool) {
@@ -257,6 +257,8 @@ impl Switched {
             }
             Some(wait) => {
                 self.started.containers.remove(&wait.service);
+                // Those that ran beside it may have exited until it was through.
+                self.started.replaced.clear();
             }
             None => {}
         }
@@ -1035,12 +1037,13 @@ impl Rolling<'_> {
             let service = turn.service.as_str();
             let waits_for_health = turn.start.iter().any(|step| step.wait.is_some());
             let can_take_long = waits_for_health || !turn.waits.is_empty() || !turn.hold.is_empty();
-            if can_take_long && switched.can_be_watched() {
-                self.see_them_up(&mut switched).await?;
-            }
             for step in &turn.waits {
                 self.step(step, Some((service, "started"))).await?;
                 switched.saw(step);
+            }
+            // Only now, because what is waited for here can be what another one needs to stay up.
+            if can_take_long && switched.can_be_watched(&self.stack) {
+                self.see_them_up(&mut switched).await?;
             }
             self.note_finished_jobs(held, &turn).await?;
             for step in &turn.hold {

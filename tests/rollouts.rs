@@ -1706,6 +1706,51 @@ async fn one_that_ends_at_once_is_found_before_the_next_one_stops(app: Applicati
     Ok(())
 }
 
+/// A job, a web server that starts after it, and a worker that needs its result and doesn't say so.
+#[laravel::test(app = crate::hub)]
+async fn a_service_may_exit_until_a_job_beside_it_is_through(app: Application) -> laravel::Result<()> {
+    let worker = "  worker:\n    image: APP-worker:1\n";
+    let migrate = "  migrate:\n    image: APP-migrate:1\n    restart: 'no'\n";
+    let web = format!(
+        "{ALONE}{CHECK}    ports: ['8080:80']\n    depends_on: {{migrate: {{condition: service_completed_successfully}}}}\n"
+    );
+    for compose in [format!("{worker}{migrate}{web}"), format!("{migrate}{worker}{web}")] {
+        let wiki = Wiki::new(&app).await?;
+        let done = wiki.image("migrate");
+        wiki.put("ends", &done);
+        wiki.image("worker");
+        wiki.image("web");
+        wiki.save_compose("one", &compose).await?;
+        let first = wiki.deploy().await?;
+        assert_eq!(first.status, "succeeded", "{}", log(&first));
+
+        wiki.image("migrate");
+        wiki.image("web");
+        let worker = wiki.image("worker");
+        wiki.put("crashes", &worker);
+        let deployment = deploys::start(&wiki.service().await?, Action::Deploy, wiki.hub()).await?;
+        wiki.until_said(deployment.id, "▸ migrate: waiting to finish").await?;
+        let so_far = Deployment::find_or_fail(deployment.id).await?;
+        assert!(!log(&so_far).contains("▸ Watch"), "{}", log(&so_far));
+        // It runs from now on, and its count tells that it didn't before.
+        wiki.put("loops", &worker);
+        std::fs::write(wiki.path("next.worker").join("state"), "running\n")?;
+        std::fs::write(wiki.path("next.migrate").join("state"), "stopped\n")?;
+
+        let deployed = wiki.ended(deployment.id).await?;
+
+        let log = log(&deployed);
+        assert_eq!(deployed.status, "succeeded", "{log}");
+        assert_eq!(wiki.runs("worker"), Some(worker), "{log}");
+        assert!(
+            place(log, "▸ Watch worker for") < place(log, "▸ Stop the old web"),
+            "{log}"
+        );
+    }
+
+    Ok(())
+}
+
 #[laravel::test(app = crate::hub)]
 async fn a_check_is_asked_again_at_the_very_end(app: Application) -> laravel::Result<()> {
     let api = format!("  api:\n    image: APP-api:1\n{CHECK}");
