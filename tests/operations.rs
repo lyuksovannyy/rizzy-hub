@@ -2416,6 +2416,208 @@ async fn a_restore_stops_when_the_service_no_longer_fits(app: Application) -> la
     Ok(())
 }
 
+/// Two services of the machine `on`, `None` for the hub's own: one is stopped and held port 8095, the
+/// name of the other leads to 8096.
+async fn neighbours(project_id: u64, on: &Server, served_by: &Proxy) -> laravel::Result<()> {
+    let service = async |name: &str, port: &str| {
+        create!(Service {
+            project_id,
+            server_id: on.placement(),
+            name,
+            app_name: Service::app_name_for(name),
+            compose: format!("services:\n  web:\n    image: x\n    ports: ['{port}:80']\n"),
+        })
+        .await
+    };
+    let blog = service(&format!("Blog of {}", on.name), "8095").await?;
+    for (action, compose) in [("deploy", Some(blog.compose.clone())), ("stop", None)] {
+        create!(Deployment {
+            service: &blog,
+            server_id: blog.server_id,
+            action,
+            status: "succeeded",
+            compose,
+        })
+        .await?;
+    }
+    let notes = service(&format!("Notes of {}", on.name), "8096").await?;
+    create!(ServiceDomain {
+        service_id: Some(notes.id),
+        proxy: served_by,
+        hostname: format!("notes-{}.lan", on.name),
+        protocol: "http",
+        scope: "lan",
+        port: 8096,
+        public_port: 443,
+    })
+    .await
+    .map(drop)
+}
+
+fn on_port(port: u16) -> String {
+    COMPOSE.replace("nginx:1.27\n", &format!("nginx:1.27\n    ports: ['{port}:80']\n"))
+}
+
+/// By the time of its deploy a restore has removed the containers, so it asks before that.
+#[laravel::test(app = crate::hub)]
+async fn a_restore_whose_deploy_would_be_refused_stops_nothing(app: Application) -> laravel::Result<()> {
+    let _http = client::fake().with("10.213.7.2:3900/*", client::response().body(EMPTY_ARCHIVE));
+    destination().await?;
+    let server = async |name: &str, wg_address: &str, local: bool| {
+        create!(Server {
+            name,
+            host: format!("{name}.operations.test"),
+            username: "podman",
+            public_key: "",
+            wg_address: Some(wg_address),
+            local,
+        })
+        .await
+    };
+    let (home, nas) = (
+        server("home", "10.213.7.5", true).await?,
+        server("nas", "10.213.7.6", false).await?,
+    );
+    let proxy = create!(Proxy { server: &home }).await?;
+    let project = create!(Project { name: "Garden" }).await?;
+    neighbours(project.id, &home, &proxy).await?;
+    neighbours(project.id, &nas, &proxy).await?;
+
+    for port in [8095, 8096] {
+        for on in [&home, &nas] {
+            let name = &on.name;
+            let sentence = match port {
+                8095 => format!(
+                    "belongs to Blog of {name}. Blog of {name} is stopped and keeps the port until you change it there"
+                ),
+                _ => format!("belongs to Notes of {name}: its name notes-{name}.lan leads there."),
+            };
+            let mut machine = Machine::new().await?;
+            let service = &mut machine.service;
+            update!(service { compose: on_port(port) }).await?;
+            let backup = stored_backup(&machine.service).await?;
+            let onto = on.placement().map(|_| on);
+
+            let restore = restores::restore(&backup, onto, Level::Slight, machine.hub(&app)).await?;
+            until(async || Ok(Deployment::find_or_fail(restore.id).await?.finished_at.is_some())).await?;
+
+            let restore = Deployment::find_or_fail(restore.id).await?;
+            let log = restore.log.unwrap_or_default();
+            assert_eq!(
+                (restore.status.as_str(), restore.changed),
+                ("failed", Some(false)),
+                "{log}"
+            );
+            assert!(
+                log.contains(&format!("Nothing was changed: Port {port} on {name} {sentence}")),
+                "{log}"
+            );
+            assert!(!log.contains("Download"), "nobody waits for that in vain: {log}");
+            assert!(
+                !machine.was_asked("stop ") && !machine.was_asked("rm "),
+                "{:?}",
+                machine.calls()
+            );
+            let service = Service::find_or_fail(machine.service.id).await?;
+            assert_eq!((service.status.as_str(), service.server_id), ("running", None));
+        }
+    }
+
+    // A port nobody has is no obstacle.
+    let mut machine = Machine::new().await?;
+    let service = &mut machine.service;
+    update!(service { compose: on_port(8097) }).await?;
+    let backup = stored_backup(&machine.service).await?;
+    let restore = restores::restore(&backup, None, Level::Slight, machine.hub(&app)).await?;
+    until(async || Ok(Deployment::find_or_fail(restore.id).await?.finished_at.is_some())).await?;
+    assert_eq!(Deployment::find_or_fail(restore.id).await?.status, "succeeded");
+
+    Ok(())
+}
+
+/// Somebody saves the file while the restore downloads, and somebody else gets the port while it unpacks.
+#[laravel::test(app = crate::hub)]
+async fn a_port_taken_while_a_restore_unpacks_brings_the_old_containers_back(app: Application) -> laravel::Result<()> {
+    let s3 = SlowServer::new(".tar.gz", |_| EMPTY_ARCHIVE.to_vec()).await?;
+    destination_at("garage", &s3.url).await?;
+    let taken = async |machine: &Machine| {
+        let blog = create!(Service {
+            project_id: machine.service.project_id,
+            name: "Blog",
+            app_name: Service::app_name_for("Blog"),
+            compose: "services:\n  web:\n    image: x\n    ports: ['8095:80']\n",
+        })
+        .await?;
+        create!(Deployment {
+            service: &blog,
+            action: "deploy",
+            status: "succeeded",
+            compose: Some(blog.compose.clone()),
+        })
+        .await?;
+        Ok::<_, laravel::Error>(blog)
+    };
+    let refused = "Nothing was changed: Port 8095 on this machine belongs to Blog.";
+
+    let mut machine = Machine::new().await?;
+    let backup = stored_backup(&machine.service).await?;
+    let restore = restores::restore(&backup, None, Level::Slight, machine.hub(&app)).await?;
+    s3.until_asked_for(".tar.gz").await?;
+    let service = &mut machine.service;
+    update!(service { compose: on_port(8095) }).await?;
+    let blog = taken(&machine).await?;
+    s3.release();
+    until(async || Ok(Deployment::find_or_fail(restore.id).await?.finished_at.is_some())).await?;
+    let log = Deployment::find_or_fail(restore.id).await?.log.unwrap_or_default();
+    assert!(log.contains(refused), "{log}");
+    assert!(!machine.was_asked("stop "), "{log}");
+    blog.delete().await?;
+
+    let mut machine = Machine::new().await?;
+    let service = &mut machine.service;
+    update!(service { compose: on_port(8095) }).await?;
+    let backup = stored_backup(&machine.service).await?;
+    std::fs::write(machine.dir.join("hold"), "")?;
+    let restore = restores::restore(&backup, None, Level::Slight, machine.hub(&app)).await?;
+    until(async || {
+        Ok(Deployment::find_or_fail(restore.id)
+            .await?
+            .log
+            .is_some_and(|log| log.contains("▸ Unpack")))
+    })
+    .await?;
+    taken(&machine).await?;
+    std::fs::remove_file(machine.dir.join("hold"))?;
+    until(async || Ok(Deployment::find_or_fail(restore.id).await?.finished_at.is_some())).await?;
+
+    let restore = Deployment::find_or_fail(restore.id).await?;
+    let log = restore.log.unwrap_or_default();
+    assert_eq!(
+        (restore.status.as_str(), restore.changed),
+        ("failed", Some(false)),
+        "{log}"
+    );
+    assert!(
+        log.contains(refused) && log.contains("What was stopped runs again."),
+        "{log}"
+    );
+    assert!(!machine.was_asked(SWAPS));
+    let calls = machine.calls();
+    for container in ["db", "web"] {
+        let name = machine.container(container);
+        assert!(calls.contains(&format!("stop {name}")) && calls.contains(&format!("start {name}")));
+        assert!(
+            !calls
+                .iter()
+                .any(|call| call.starts_with("rm ") && call.ends_with(&name)),
+            "{calls:?}"
+        );
+    }
+    assert_eq!(Service::find_or_fail(machine.service.id).await?.status, "running");
+
+    Ok(())
+}
+
 /// What a push brings may have other volumes than the file the backup was held against.
 #[laravel::test(app = crate::hub)]
 async fn the_deploy_after_a_restore_runs_the_saved_file(app: Application) -> laravel::Result<()> {

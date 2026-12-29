@@ -20,7 +20,7 @@ use crate::support::backups::{self, archive_path, copies_in_order, human_size};
 use crate::support::database_backups;
 use crate::support::deploys::{self, End, Ending, Left, Trigger};
 use crate::support::operations::{self, BEAT};
-use crate::support::rollout_recovery;
+use crate::support::{databases, proxy_ports, rollout_recovery};
 
 /// Restores a backup onto `server` (None = the hub's own machine) and deploys the service there.
 /// Restoring onto another server moves the service once all of it is there; whatever still runs on
@@ -106,6 +106,7 @@ async fn run(
     let mut restoring = Restoring {
         containers: Server::containers_for(server_id, &hub).await?,
         machine: machine_name(server_id).await?,
+        server_id,
         moves: service.server_id != server_id,
         gives_up,
         workdir: hub.data_dir().join("restores").join(deployment.id.to_string()),
@@ -203,6 +204,7 @@ pub(crate) async fn machine_name(server_id: Option<u64>) -> laravel::Result<Stri
 struct Restoring<'a> {
     containers: Containers,
     machine: String,
+    server_id: Option<u64>,
     /// That is another machine than the service's own, whose containers it leaves alone.
     moves: bool,
     /// Why a deploy that waits for the service's machine ends, once this can't fail any more.
@@ -226,6 +228,8 @@ struct Restoring<'a> {
 
 impl Restoring<'_> {
     async fn attempt(&mut self) -> Result<(), String> {
+        // Before anybody waits for a download in vain.
+        self.check_ports().await?;
         let volumes: Vec<String> = self.backup.volume_names().into_iter().map(str::to_owned).collect();
         tokio::fs::create_dir_all(&self.workdir)
             .await
@@ -333,7 +337,27 @@ impl Restoring<'_> {
         .map_err(|e| e.to_string())?
     }
 
-    /// Holds the backup against the service as it is saved at this moment.
+    /// Whether the deploy that follows would be refused for its ports, or could not read the file. By then
+    /// the containers are gone, so that is asked while they still run.
+    async fn check_ports(&self) -> Result<(), String> {
+        let mut service = Service::find_or_fail(self.service.id)
+            .await
+            .map_err(|e| e.to_string())?;
+        service.server_id = self.server_id;
+        let links = databases::links(&service).await.map_err(|e| e.to_string())?;
+        let stack = links.stack(&service).map_err(|e| e.to_string())?;
+        let refusals = Box::pin(proxy_ports::refusals(&service, &stack))
+            .await
+            .map_err(|e| e.to_string())?;
+
+        match refusals.is_empty() {
+            true => Ok(()),
+            false => Err(refusals.join(" ")),
+        }
+    }
+
+    /// Holds the backup, and what the deploy after it needs, against the service as it is saved at this
+    /// moment.
     async fn compare(&self) -> Result<(), String> {
         let service = Service::find_or_fail(self.service.id)
             .await
@@ -349,7 +373,7 @@ impl Restoring<'_> {
             ));
         }
 
-        Ok(())
+        self.check_ports().await
     }
 
     /// Stops what runs, or would start again by itself, and answers with every container the service
