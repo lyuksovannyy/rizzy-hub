@@ -280,6 +280,10 @@
     html {
         scroll-padding-top: 5rem;
     }
+    /* `useSteadyPlace` holds what is typed in where it is. Both at once would move it twice. */
+    html:has([data-steady]:focus-within) {
+        overflow-anchor: none;
+    }
     html:has([data-flash], [data-draft-bar]) {
         scroll-padding-top: 9rem;
     }

@@ -5,6 +5,7 @@ import { withVariables } from '@/components/services/compose/EnvironmentText';
 import LiveEditor from '@/components/services/compose/LiveEditor';
 import { restoreQuestion } from '@/components/services/compose/RepositoryFiles';
 import PortFindings, { marksOf } from '@/components/services/compose/PortFindings';
+import { useSteadyPlace } from '@/components/services/compose/useSteadyPlace';
 import type { ComposeBlocks } from '@/components/services/compose/useComposeBlocks';
 import type { ServiceTexts } from '@/components/services/useServiceTexts';
 import Button from '@/components/ui/Button';
@@ -60,6 +61,10 @@ export default function ComposeText({
         if (refusal) error.current?.scrollIntoView({ block: 'center' });
     }, [refusal]);
 
+    // Each service that is typed gets a card above.
+    const section = useRef<HTMLElement>(null);
+    useSteadyPlace(section);
+
     const editor = useRef<EditorHandle>(null);
     const marks = useMemo(() => marksOf(read.ports, lineOf), [read.ports]);
     const { unset, others } = unsetIn(read.warnings);
@@ -78,7 +83,7 @@ export default function ComposeText({
     };
 
     return (
-        <section className="card space-y-3">
+        <section ref={section} data-steady className="card space-y-3">
             <SectionHeader
                 title="Compose file"
                 description={
