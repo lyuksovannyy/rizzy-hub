@@ -1735,7 +1735,8 @@ async fn down_already(
     .map_err(Stuck::Refused)?;
     let is_down = |new: &&New| {
         let name = format!("{}-{}", service.app_name, new.service);
-        if held.old.iter().any(|old| old.name == name) {
+        // One that ran is back, or is told of as a trouble.
+        if held.old.iter().any(|old| old.name == name && old.running) {
             return false;
         }
         match standing.iter().find(|old| old.name == name) {

@@ -2378,6 +2378,32 @@ async fn one_old_container_that_is_back_says_nothing_of_another(app: Application
     Ok(())
 }
 
+/// One that holds a port has to stop for its new one, and this one had nothing to stop.
+#[laravel::test(app = crate::hub)]
+async fn one_that_was_down_before_its_turn_is_not_said_to_run(app: Application) -> laravel::Result<()> {
+    let wiki = deployed(&app, &format!("{DB}{ALONE}    ports: ['8080:80']\n{VOLUMES}")).await?;
+    std::fs::write(wiki.path("web").join("state"), "stopped\n")?;
+    let sick = wiki.image("db");
+    wiki.put("sick", &sick);
+    wiki.image("web");
+
+    let failed = wiki.deploy().await?;
+
+    assert_eq!(failed.status, "failed");
+    assert!(
+        log(&failed).trim_end().ends_with(
+            "✗ db turned unhealthy. The old db runs again. The old web doesn't run, and this deploy did not stop it."
+        ),
+        "{}",
+        log(&failed)
+    );
+    assert_eq!((wiki.runs("db").is_some(), wiki.runs("web")), (true, None));
+    let told = told().await?;
+    assert!(!told.contains("still runs"), "{told}");
+
+    Ok(())
+}
+
 /// A neighbour that never came up may be why one that asks for it crashes.
 #[laravel::test(app = crate::hub)]
 async fn a_broken_neighbour_is_replaced_before_anybody_is_judged(app: Application) -> laravel::Result<()> {
