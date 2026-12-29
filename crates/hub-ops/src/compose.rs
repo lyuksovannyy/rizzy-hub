@@ -860,8 +860,9 @@ impl Stack {
     }
 
     fn build_args(&self, service: &StackService, build: &Build) -> Vec<String> {
-        let mut command = args(["build", "--pull=newer", "--tag"]);
-        command.push(service.image.clone());
+        let mut command = args(["build", "--pull=newer"]);
+        command.extend(self.runtime.image_format().iter().map(|&word| word.to_owned()));
+        command.extend(["--tag".into(), service.image.clone()]);
         command.extend(["--label".into(), format!("{STACK_LABEL}={}", self.name)]);
         if let Some(dockerfile) = &build.dockerfile {
             command.extend(["--file".into(), dockerfile.clone()]);
@@ -1791,6 +1792,8 @@ services:
             [
                 "build",
                 "--pull=newer",
+                "--format",
+                "docker",
                 "--tag",
                 "localhost/blog-web:latest",
                 "--label",

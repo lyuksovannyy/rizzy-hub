@@ -100,6 +100,15 @@ impl Runtime {
         self == Self::Podman
     }
 
+    /// The flags that let a built image keep the `HEALTHCHECK` of its Dockerfile. Podman's own format
+    /// has no place for one.
+    pub(crate) fn image_format(self) -> &'static [&'static str] {
+        match self {
+            Self::Podman => &["--format", "docker"],
+            Self::Docker => &[],
+        }
+    }
+
     /// Whether health checks are started by the user's systemd session, which can be missing. Such an
     /// engine runs the first one right at the start, whatever the interval.
     pub(crate) fn checks_from_the_session(self) -> bool {

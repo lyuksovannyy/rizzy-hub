@@ -26,6 +26,7 @@ const CONTAINERFILE: &str = "FROM docker.io/library/alpine:3
 ARG GREETING
 COPY app/hello.txt /hello.txt
 RUN echo \"$GREETING\" >> /hello.txt
+HEALTHCHECK --interval=2s CMD test -f /hello.txt
 CMD [\"sh\", \"-c\", \"cat /hello.txt && exec sleep 600\"]
 ";
 
@@ -77,6 +78,9 @@ async fn a_service_is_built_from_its_repository_and_started() {
         .await
         .unwrap_or_else(|(title, error)| panic!("{title}: {error}"));
 
+    let web = &common::standing(&podman, &stack.name).await[0];
+    let check = web.check.expect("the one of its Dockerfile");
+    assert_eq!(check.interval, Some(std::time::Duration::from_secs(2)));
     let mut logs = String::new();
     for _ in 0..20 {
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
