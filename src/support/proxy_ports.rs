@@ -1173,14 +1173,17 @@ impl Machine {
             .iter()
             .filter(|name| name.claim.meets(&entry.claim))
             .map(|name| {
-                let (port, asker) = (name.claim.first, &self.asker);
+                let (port, asker, service) = (name.claim.first, &self.asker, &name.service);
+                // The hub's own name follows what its service publishes, and only there.
+                let way_out = match name.managed {
+                    true => format!("Until {service} is deployed with another port, the name opens {asker}."),
+                    false => format!("Change that port, or the name opens {asker}."),
+                };
                 Said::new(
                     port,
                     format!(
-                        "{} of {} leads to port {} on {}, which {asker} publishes. \
-                         Change that port, or the name opens {asker}.",
+                        "{} of {service} leads to port {} on {}, which {asker} publishes. {way_out}",
                         name.hostname,
-                        name.service,
                         shown(name.claim.protocol, port),
                         self.name
                     ),

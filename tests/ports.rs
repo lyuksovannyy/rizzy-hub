@@ -632,12 +632,28 @@ async fn the_hubs_own_name_holds_nothing_by_itself(_app: Application) -> laravel
     let (server, _) = home("managed").await?;
     let proxy = proxy_on(&server, None).await?;
     let shop = service("Shop", "").await?;
-    let notes = service("Notes", "").await?;
+    let mut notes = service("Notes", "").await?;
     let mut managed = name(&shop, &proxy, "lab-shop-abc.internal", 8090).await?;
 
     assert!(!is_free(&notes, 8090).await?);
     update!(managed { managed: true }).await?;
     assert!(is_free(&notes, 8090).await?);
+
+    // It follows its service, so nobody is told to change it.
+    update!(notes {
+        compose: publishing("8090:80")
+    })
+    .await?;
+    did(&notes, "deploy", "succeeded").await?;
+    let findings = proxy_ports::findings(&notes, &notes.stack()?, &notes.compose).await?;
+    let messages: Vec<&str> = findings.iter().map(|finding| finding.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "lab-shop-abc.internal of Shop leads to port 8090 on home, which Notes publishes. \
+          Until Shop is deployed with another port, the name opens Notes."
+        ]
+    );
 
     Ok(())
 }
