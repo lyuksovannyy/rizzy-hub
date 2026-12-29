@@ -8,7 +8,7 @@ import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } fro
 
 import type { EditorBodyProps, LineMark } from '@/components/ui/CodeEditor';
 import { appearanceEvent } from '@/lib/appearance';
-import { changedSpan, placeAt, textInField, wholeLine } from '@/lib/editorLines';
+import { changedSpan, placeAt, showOnPage, textInField, wholeLine } from '@/lib/editorLines';
 
 self.MonacoEnvironment = { getWorker: () => new EditorWorker() };
 
@@ -108,6 +108,7 @@ function revealLine(editor: monaco.editor.IStandaloneCodeEditor, line: number, l
     }
     editor.setPosition({ lineNumber, column: model.getLineFirstNonWhitespaceColumn(lineNumber) || 1 });
     editor.focus();
+    showOnPage(editor.getContainerDomNode(), top - editor.getScrollTop(), lineHeight);
 }
 
 /**

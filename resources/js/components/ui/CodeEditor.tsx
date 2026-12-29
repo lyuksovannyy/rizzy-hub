@@ -3,7 +3,16 @@ import { lazy, Suspense, useImperativeHandle, useRef, useState } from 'react';
 import type { Ref, RefObject } from 'react';
 
 import ResizeHandle from '@/components/ui/ResizeHandle';
-import { clampLines, codeSize, plainBreaks, readLines, startOfLine, textInField, wholeLine } from '@/lib/editorLines';
+import {
+    clampLines,
+    codeSize,
+    plainBreaks,
+    readLines,
+    showOnPage,
+    startOfLine,
+    textInField,
+    wholeLine,
+} from '@/lib/editorLines';
 import type { SharedProps } from '@/types';
 
 export type CodeLanguage = 'yaml' | 'ini' | 'shell' | 'plaintext';
@@ -123,6 +132,7 @@ function PlainEditor({
                 field.setSelectionRange(offset, offset);
                 field.focus();
                 field.scrollTo({ top: Math.max(0, lineNumber - Math.ceil(lines / 2)) * lineHeight, left: 0 });
+                showOnPage(field, (lineNumber - 1) * lineHeight - field.scrollTop, lineHeight);
             },
         }),
         [defaultValue, onChange, plain, lines, lineHeight],

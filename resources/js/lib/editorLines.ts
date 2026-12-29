@@ -23,6 +23,18 @@ export function codeSize(rootFontSize: number) {
 /** The scroll offset nearest to `top` that starts with a whole line. */
 export const wholeLine = (top: number, lineHeight: number) => Math.round(top / lineHeight) * lineHeight;
 
+/**
+ * Brings a line of a code field into view on the page, `top` pixels below the top of `field`, clear of
+ * what sticks to the page's edges. The field itself can be taller than the window.
+ */
+export function showOnPage(field: HTMLElement, top: number, lineHeight: number) {
+    const mark = document.createElement('div');
+    mark.style.cssText = `position: absolute; left: 0; width: 1px; top: ${field.offsetTop + top}px; height: ${lineHeight}px; scroll-margin-block: ${2 * lineHeight}px`;
+    field.offsetParent?.append(mark);
+    mark.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+    mark.remove();
+}
+
 /** A height read back from the browser's storage; null for anything that isn't one. */
 export function readLines(stored: string | null): number | null {
     const lines = Number(stored);
