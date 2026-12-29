@@ -39,7 +39,7 @@ function open(search: string, props: Partial<ComponentProps<typeof ServiceShow>>
         project: { uuid: 'lab', name: 'Lab' },
         server: null,
         this_machine: { name: 'Hub', icon: null, color: null },
-        stack: { volumes: [], warnings: [], error: null, apps: [], displays: {} },
+        stack: { volumes: [], warnings: [], ports: [], error: null, apps: [], displays: {} },
         detected: [],
         engines: [],
         activity: { deploying: false, backing_up: false, finishing: false, waits_for: null },

@@ -4,6 +4,7 @@ import Status from '@/components/ui/Status';
 import Time from '@/components/ui/Time';
 import { causeAndOutcome, operationLabel, shortCause } from '@/lib/history';
 import type { LatestDeployment } from '@/types/history';
+import type { PortFinding } from '@/types/ports';
 
 /** Why an operation failed, short enough for a line, and what became of the service. */
 export function FailureReason({ reason }: { reason: string }) {
@@ -16,6 +17,10 @@ export function FailureReason({ reason }: { reason: string }) {
     );
 }
 
+/** Whether the ports of the saved file are why it failed: then the whole sentence stands under the text. */
+export const isAboutPorts = (latest: LatestDeployment | null, ports: PortFinding[]) =>
+    ports.some(({ severity, message }) => severity === 'error' && latest?.reason?.includes(message));
+
 /**
  * One line under the tabs, on each of them, while what runs isn't what was asked for: the last deploy
  * failed, or what is saved was never deployed. The status above says only how the containers are.
@@ -23,10 +28,13 @@ export function FailureReason({ reason }: { reason: string }) {
 export default function DeployStanding({
     latest,
     undeployed,
+    explained,
     onDeployments,
 }: {
     latest: LatestDeployment | null;
     undeployed: boolean;
+    /** Where the open tab says itself why it failed: what stands here instead. */
+    explained?: string;
     onDeployments: () => void;
 }) {
     if (latest?.status === 'failed') {
@@ -42,9 +50,11 @@ export default function DeployStanding({
                     Last {operationLabel(latest).toLowerCase()} <Status value="failed" kind="job" />{' '}
                     <Time value={latest.created_at} className="text-fg-muted" />
                 </span>
-                <span className="min-w-0 wrap-anywhere text-fg-muted">
-                    <FailureReason reason={latest.reason ?? ''} />
-                </span>
+                {explained !== '' && (
+                    <span className="min-w-0 wrap-anywhere text-fg-muted">
+                        {explained ?? <FailureReason reason={latest.reason ?? ''} />}
+                    </span>
+                )}
                 <a href="?tab=deployments" onClick={open} className="tap text-accent-ink hover:underline">
                     See its log
                 </a>

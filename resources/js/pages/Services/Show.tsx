@@ -5,7 +5,7 @@ import BackupsTab from '@/components/services/BackupsTab';
 import ComposeTab from '@/components/services/ComposeTab';
 import type { BackupState, DetectedDatabase } from '@/components/services/DatabasesBlock';
 import { usePlanForm } from '@/components/services/BackupPlanForm';
-import DeployStanding from '@/components/services/DeployStanding';
+import DeployStanding, { isAboutPorts } from '@/components/services/DeployStanding';
 import DeploymentsTab from '@/components/services/DeploymentsTab';
 import MachineName from '@/components/servers/MachineName';
 import ServiceDetailsDialog from '@/components/services/ServiceDetailsDialog';
@@ -319,6 +319,13 @@ export default function ServiceShow({
                     <DeployStanding
                         latest={latest_deployment}
                         undeployed={undeployed !== null}
+                        explained={
+                            tab === 'deployments'
+                                ? ''
+                                : tab === 'compose' && isAboutPorts(latest_deployment, stack.ports)
+                                  ? 'The reason is under the Compose file.'
+                                  : undefined
+                        }
                         onDeployments={openDeployments}
                     />
                 )}
