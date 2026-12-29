@@ -2,7 +2,9 @@
 //! one for `podman`, where the hub's own services are really deployed, and one for `ssh`.
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
+use app::events::OperationFinished;
 use app::models::{
     Database, Deployment, HeldPorts, ImageChange, Project, Proxy, S3Destination, Server, Service, ServiceDomain,
 };
@@ -10,8 +12,9 @@ use app::support::deploys::{self, Action};
 use app::support::proxy_ports::{self, Severity};
 use app::support::{databases, proxies, rollbacks};
 use hub_ops::Stack;
-use hub_ops::proxy::Protocol;
+use hub_ops::proxy::{Protocol, Scope};
 use laravel::db::{self, col};
+use laravel::event;
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -1313,6 +1316,41 @@ async fn a_domain_that_keeps_its_port_can_still_be_edited(app: Application) -> l
     Ok(())
 }
 
+/// Everything that is logged on the test's thread while it is in place, as text.
+#[derive(Clone, Default)]
+struct Logged(Arc<Mutex<String>>);
+
+impl tracing::field::Visit for Logged {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.0.lock().unwrap().push_str(&format!("{field}={value:?}\n"));
+    }
+}
+
+impl tracing::Subscriber for Logged {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn new_span(&self, span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        span.record(&mut self.clone());
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, values: &tracing::span::Record<'_>) {
+        values.record(&mut self.clone());
+    }
+
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        event.record(&mut self.clone());
+    }
+
+    fn enter(&self, _: &tracing::span::Id) {}
+
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
 #[laravel::test]
 async fn a_live_answer_says_nothing_of_the_environment(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
@@ -1324,33 +1362,93 @@ async fn a_live_answer_says_nothing_of_the_environment(app: Application) -> lara
     .await?;
     did(&blog, "deploy", "succeeded").await?;
     let notes = service("Notes", "").await?;
-    let compose = format!(
-        "{}    environment:\n      PASSWORD: '${{PASSWORD}}'\n",
-        publishing("${PORT}:80")
-    );
+    let project = Project::query().first_or_fail().await?;
+    create!(Database {
+        project: &project,
+        name: "main",
+        engine: "postgres",
+        container: "main-abc123",
+        port: 5432,
+        database_name: Some("main"),
+        username: Some("main"),
+        password: Some("0f-the-database"),
+    })
+    .await?;
+    let logged = Logged::default();
+    let _logging = tracing::subscriber::set_default(logged.clone());
+    // The two texts come back as they were sent, and nothing else quotes them.
     let asked = async |compose: &str| -> Value {
-        app.post(format!("/services/{}/compose-edits", notes.uuid))
+        let env = "PORT=8080\nPASSWORD=correct-horse\nPIN=0correct-horse\n";
+        let mut answer: Value = app
+            .post(format!("/services/{}/compose-edits", notes.uuid))
             .with_cookies_from(&session)
-            .json(json!({ "change": "none", "compose": compose, "env": "PORT=8080\nPASSWORD=correct-horse\n" }))
+            .json(json!({ "change": "none", "compose": compose, "env": env }))
             .await
             .assert_ok()
-            .json()
+            .json();
+        let sent = answer.as_object_mut().unwrap();
+        assert_eq!(sent.remove("compose").unwrap(), compose);
+        assert_eq!(sent.remove("env").unwrap(), env.trim_end());
+        for secret in ["correct-horse", "of-the-neighbour", "0f-the-database"] {
+            assert!(!answer.to_string().contains(secret), "{answer}");
+        }
+        answer
     };
 
-    let answer = asked(&compose).await;
+    let answer = asked(&format!(
+        "{}    environment:\n      PASSWORD: '${{PASSWORD}}'\n",
+        publishing("${PORT}:80")
+    ))
+    .await;
     assert_eq!(
         answer["ports"][0]["message"],
         "Port 8080 on home belongs to Blog. Port 8081 is free: change it in the environment."
     );
-    assert!(!answer["ports"].to_string().contains("correct-horse"));
-    assert!(!answer.to_string().contains("of-the-neighbour"));
-    let mut broken = asked(&format!("{compose}  [broken: correct-horse")).await;
+    let broken = asked(&format!("{}  [broken: ${{PASSWORD}}", publishing("${PORT}:80"))).await;
     assert_eq!(broken["ports"], json!([]));
-    // The two texts come back as they were sent, and nothing else quotes them.
-    let sent = broken.as_object_mut().unwrap();
-    sent.remove("compose");
-    sent.remove("env");
-    assert!(!broken.to_string().contains("correct-horse"), "{broken}");
+    // One that begins with a digit is no port either.
+    for variable in ["PASSWORD", "PIN", "DB_MAIN_PASSWORD"] {
+        let port = format!("${{{variable}}}:80");
+        let answer = asked(&publishing(&port)).await;
+        assert_eq!(
+            answer["error"],
+            "Line 4: web: entry 1 under `ports` is not a port such as 8080:80. Check it and its variables"
+        );
+        assert_eq!(answer["blocks"][0]["ports"], json!([port]));
+        assert_eq!(answer["ports"], json!([]));
+    }
+    tracing::info!("the end");
+    let logged = logged.0.lock().unwrap();
+    assert!(logged.contains("the end"));
+    for secret in ["correct-horse", "of-the-neighbour", "0f-the-database"] {
+        assert!(!logged.contains(secret), "{logged}");
+    }
+
+    Ok(())
+}
+
+/// The end of a deploy is told to whatever the owner connected, so what is in its log goes there too.
+#[laravel::test(app = wiki::hub)]
+async fn a_deploy_keeps_a_password_that_stands_for_a_port_to_itself(app: Application) -> laravel::Result<()> {
+    let events = event::fake().only::<OperationFinished>();
+    home("leak").await?;
+    let notes = installed(&app, "Notes", "8080:80").await?;
+    let web = "  web:\n    image: APP-web:latest\n    ports: ['${PASSWORD}:80']\n";
+    notes.save_compose("leak", web).await?;
+
+    let failed = notes.deploy().await?;
+    assert_eq!(failed.status, "failed");
+    assert!(
+        log(&failed).contains("web: entry 1 under `ports` is not a port"),
+        "{failed:?}"
+    );
+    assert!(!log(&failed).contains("secret-of-leak"), "{failed:?}");
+    until(async || Ok(!events.dispatched::<OperationFinished>().is_empty())).await?;
+    let told = &events.dispatched::<OperationFinished>()[0].summary;
+    assert!(
+        told.contains("web: entry 1") && !told.contains("secret-of-leak"),
+        "{told}"
+    );
 
     Ok(())
 }

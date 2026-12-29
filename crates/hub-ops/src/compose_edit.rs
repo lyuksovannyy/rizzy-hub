@@ -568,7 +568,9 @@ fn tcp_port(port: &str) -> Option<u16> {
     inside.parse().ok().filter(|_| protocol == "tcp")
 }
 
+/// One that is no port with its variables filled in stays as it is written: what they hold may be a secret.
 fn shown_port(entry: &Value, filled: &impl Fn(String) -> String) -> Option<String> {
+    let written = scalar(entry);
     let mut entry = entry.clone();
     match &mut entry {
         Value::Mapping(map) => {
@@ -581,7 +583,7 @@ fn shown_port(entry: &Value, filled: &impl Fn(String) -> String) -> Option<Strin
         other => *other = filled(scalar(other)?).into(),
     }
 
-    port(&entry).ok().or_else(|| scalar(&entry))
+    port(&entry).or(written)
 }
 
 fn shown_volume(
@@ -1747,6 +1749,10 @@ volumes:
         let [app, built] = blocks(odd, &env).try_into().expect("two services");
         assert_eq!(app.image.as_deref(), Some("${IMAGE:?none}"));
         assert_eq!(app.ports, ["80:80", "3000:3000", "8443:443", "9"]);
+        // What is no port may be a password.
+        let env = BTreeMap::from([("SECRET".to_owned(), "5ecret".to_owned())]);
+        let wrong = "services: {app: {image: x, ports: ['${SECRET}:80', {target: '${SECRET}'}]}}";
+        assert_eq!(blocks(wrong, &env)[0].ports, ["${SECRET}:80"]);
         assert_eq!(app.text, "");
         assert_eq!(
             app.reason.as_deref(),

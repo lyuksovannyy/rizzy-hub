@@ -7,7 +7,7 @@
 //! which container, and when, is `rollout`'s to say.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -419,7 +419,7 @@ impl Stack {
             command: command(body.get("command"))?,
             entrypoint: body.get("entrypoint").map(|e| command(Some(e))).transpose()?,
             env: environment(body.get("environment"), env),
-            ports: list(body.get("ports")).into_iter().map(port).collect::<Result<_>>()?,
+            ports: ports(name, body.get("ports"))?,
             mounts,
             restart,
             depends_on: depends_on(name, body.get("depends_on"))?,
@@ -1122,11 +1122,31 @@ fn depends_on(service: &str, value: Option<&Value>) -> Result<Vec<Dependency>> {
         .collect()
 }
 
-pub(crate) fn port(value: &Value) -> Result<String> {
+/// One that isn't a port is named by its place: a password that got there by mistake would go into the
+/// log of a deploy, and from there to whoever is told of its end.
+fn ports(service: &str, value: Option<&Value>) -> Result<Vec<String>> {
+    list(value)
+        .into_iter()
+        .enumerate()
+        .map(|(at, entry)| {
+            port(entry).ok_or_else(|| {
+                invalid(
+                    "port",
+                    &format!(
+                        "{service}: entry {} under `ports` is not a port such as 8080:80. Check it and its variables",
+                        at + 1
+                    ),
+                )
+            })
+        })
+        .collect()
+}
+
+/// An entry of `ports:` as the engine takes it. `None` for anything else, which neither gets there nor
+/// is shown.
+pub(crate) fn port(value: &Value) -> Option<String> {
     let mut value = value.clone();
-    value
-        .apply_merge()
-        .map_err(|error| invalid("port", &error.to_string()))?;
+    value.apply_merge().ok()?;
     let spec = match &value {
         Value::Mapping(map) => {
             let field = |key: &str| map.get(key).and_then(scalar);
@@ -1147,12 +1167,26 @@ pub(crate) fn port(value: &Value) -> Result<String> {
         }
     };
 
-    let ok = !spec.is_empty()
-        && spec.chars().next().is_some_and(|c| c.is_ascii_digit() || c == '[')
-        && spec
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '/' | '-' | '[' | ']'));
-    if ok { Ok(spec) } else { Err(invalid("port", &spec)) }
+    is_port(&spec).then_some(spec)
+}
+
+/// Whether `spec` reads `address:host:container/protocol`, where all but the container's port may be
+/// left out.
+fn is_port(spec: &str) -> bool {
+    let (ports, protocol) = spec.split_once('/').unwrap_or((spec, "tcp"));
+    let mut parts = ports.rsplitn(3, ':');
+    let (container, host, address) = (parts.next().unwrap_or_default(), parts.next(), parts.next());
+    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    let is_range = |text: &str| {
+        text.split_once('-')
+            .map_or_else(|| is_number(text), |(first, last)| is_number(first) && is_number(last))
+    };
+
+    is_range(container)
+        // Behind an address it may be empty: the engine picks one.
+        && host.is_none_or(|host| is_range(host) || host.is_empty() && address.is_some())
+        && address.is_none_or(|address| address.trim_matches(['[', ']']).parse::<IpAddr>().is_ok())
+        && ["tcp", "udp", "sctp"].iter().any(|known| protocol.eq_ignore_ascii_case(known))
 }
 
 /// `8080` → `8080:8080`, with a range or a protocol kept: one port means the same one on the
@@ -1881,6 +1915,33 @@ services:
         )
         .unwrap();
         assert!(stack.locate_builds("/v", "").is_err());
+    }
+
+    #[test]
+    fn a_port_that_is_none_is_named_by_its_place_and_never_quoted() {
+        // The second kind would pass for a port by its first letter, and get to the engine.
+        for secret in ["hunter2-secret", "5ecret"] {
+            let env = BTreeMap::from([("SECRET".to_owned(), secret.to_owned())]);
+            for entry in [
+                "'${SECRET}:80'",
+                "'8080:${SECRET}'",
+                "'${SECRET}:8080:80'",
+                "'8080:80/${SECRET}'",
+                "{target: 80, published: '${SECRET}'}",
+            ] {
+                let yaml = format!("services:\n  web:\n    image: x\n    ports:\n      - 81:81\n      - {entry}\n");
+                let error = Stack::parse("s", &yaml, &env).expect_err(entry);
+
+                assert_eq!(
+                    error.to_string(),
+                    "invalid port: web: entry 2 under `ports` is not a port such as 8080:80. Check it and its variables"
+                );
+                assert_eq!(
+                    crate::compose_errors::explain(&error, &yaml),
+                    "Line 4: web: entry 2 under `ports` is not a port such as 8080:80. Check it and its variables"
+                );
+            }
+        }
     }
 
     #[test]

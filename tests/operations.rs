@@ -10,8 +10,8 @@ use std::time::Duration;
 use app::config::hub::Hub;
 use app::events::{OperationFinished, OperationKind, Outcome};
 use app::models::{
-    Backup, BackupCopy, Database, DatabaseBackup, Deployment, GitProvider, HubBackup, Project, Proxy, RecoveryKey,
-    S3Destination, Server, Service, ServiceDomain, User,
+    Backup, BackupCopy, Database, DatabaseBackup, Deployment, GitProvider, HubBackup, Project, Proxy,
+    RecoveryKey, S3Destination, Server, Service, ServiceDomain, User,
 };
 use app::support::backup_compare::Level;
 use app::support::backup_identity::Identity;
@@ -2561,6 +2561,34 @@ async fn a_restore_whose_deploy_would_be_refused_stops_nothing(app: Application)
     let restore = restores::restore(&backup, None, Level::Slight, machine.hub(&app)).await?;
     until(async || Ok(Deployment::find_or_fail(restore.id).await?.finished_at.is_some())).await?;
     assert_eq!(Deployment::find_or_fail(restore.id).await?.status, "succeeded");
+
+    Ok(())
+}
+
+/// The end of a restore is told to whatever the owner connected.
+#[laravel::test(app = crate::hub)]
+async fn a_restore_keeps_a_password_that_stands_for_a_port_to_itself(app: Application) -> laravel::Result<()> {
+    let events = event::fake().only::<OperationFinished>();
+    destination().await?;
+    let mut machine = Machine::new().await?;
+    let backup = stored_backup(&machine.service).await?;
+    let service = &mut machine.service;
+    update!(service {
+        compose: COMPOSE.replace("nginx:1.27\n", "nginx:1.27\n    ports: ['${PASSWORD}:80']\n"),
+        env: Some("PASSWORD=hunter2-secret\n"),
+    })
+    .await?;
+
+    let restore = restores::restore(&backup, None, Level::Slight, machine.hub(&app)).await?;
+    until(async || Ok(Deployment::find_or_fail(restore.id).await?.finished_at.is_some())).await?;
+    until(async || Ok(!events.dispatched::<OperationFinished>().is_empty())).await?;
+
+    let log = Deployment::find_or_fail(restore.id).await?.log.unwrap_or_default();
+    let told = &events.dispatched::<OperationFinished>()[0].summary;
+    for text in [&log, told] {
+        assert!(text.contains("web: entry 1 under `ports` is not a port"), "{text}");
+        assert!(!text.contains("hunter2-secret"), "{text}");
+    }
 
     Ok(())
 }
