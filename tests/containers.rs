@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use app::config::hub::Hub;
 use app::models::{Backup, Database, DatabaseBackup, Deployment, Project, Server, Service, User};
-use app::support::deploys;
+use app::support::{backups, deploys};
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -494,17 +494,29 @@ async fn nothing_begins_while_somebody_starts_a_container_by_hand(app: Applicati
         while !asked("podman", "start id-of-stack-slow") {
             laravel::task::sleep(Duration::from_millis(20)).await;
         }
+        // Another container of the service needn't wait, and is through before the first.
+        app.post("/containers/local/stack-other/actions")
+            .with_cookies_from(&session)
+            .from("/containers")
+            .form([("action", "restart")])
+            .await
+            .assert_redirect_to("/containers");
         let stop = deploys::start_if_free(&service, deploys::Action::Stop, hub.clone()).await?;
+        let backup = backups::claim(&service, "manual").await?;
         std::fs::remove_file(BIN.join("slow-start"))?;
+        assert!(asked("podman", "restart id-of-stack-other"));
         assert!(stop.is_none());
+        assert!(backup.is_none(), "it would copy what the container writes");
         Ok::<_, laravel::Error>(())
     };
     let (started, looked) = tokio::join!(starting, meanwhile);
     started?;
     looked?;
 
+    let backup = backups::claim(&service, "manual").await?.expect("it is through");
+    backup.delete().await?;
     let stop = deploys::start_if_free(&service, deploys::Action::Stop, hub).await?;
-    assert!(stop.is_some(), "it is through");
+    assert!(stop.is_some());
 
     Ok(())
 }

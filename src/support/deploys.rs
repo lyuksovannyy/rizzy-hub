@@ -58,21 +58,37 @@ const UNDER_WAY: [&str; 2] = ["queued", "running"];
 /// The scheduler is another process with a lock of its own; `claim` says how those two agree.
 pub(crate) static HANDOVER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// The services of which somebody starts a container by hand right now. No operation begins on one
-/// meanwhile: it could start a container on the same data. Only the web server does this, and only what
-/// it claims itself waits for it.
-static IN_HAND: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
+/// How many containers of each service somebody starts by hand right now. No operation or backup begins
+/// on one meanwhile: it could start a container on the same data, or copy what the started one writes.
+/// Only the web server does this, and only what it claims itself waits for it.
+static IN_HAND: Mutex<BTreeMap<u64, usize>> = Mutex::new(BTreeMap::new());
 
-fn in_hand() -> MutexGuard<'static, BTreeSet<u64>> {
+fn in_hand() -> MutexGuard<'static, BTreeMap<u64, usize>> {
     IN_HAND.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Keeps a service in `IN_HAND` until dropped, also when whoever asked for it is gone.
+/// Ask while holding `HANDOVER`, or the answer is out of date at once.
+pub(crate) fn is_in_hand(service_id: u64) -> bool {
+    in_hand().contains_key(&service_id)
+}
+
+/// Counts for a service in `IN_HAND` until dropped, also when whoever asked for it is gone.
 struct InHand(u64);
+
+impl InHand {
+    fn new(service_id: u64) -> Self {
+        *in_hand().entry(service_id).or_default() += 1;
+        Self(service_id)
+    }
+}
 
 impl Drop for InHand {
     fn drop(&mut self) {
-        in_hand().remove(&self.0);
+        let mut in_hand = in_hand();
+        match in_hand.get_mut(&self.0) {
+            Some(count) if *count > 1 => *count -= 1,
+            _ => _ = in_hand.remove(&self.0),
+        }
     }
 }
 
@@ -85,10 +101,10 @@ pub(crate) async fn by_hand<T>(
 ) -> laravel::Result<Option<T>> {
     let held = {
         let _handover = HANDOVER.lock().await;
-        if busy(service).await? || !in_hand().insert(service.id) {
+        if busy(service).await? {
             return Ok(None);
         }
-        InHand(service.id)
+        InHand::new(service.id)
     };
     let done = work.await;
     drop(held);
@@ -551,7 +567,7 @@ async fn claim_for(
     };
     let _handover = HANDOVER.lock().await;
     recover().await?;
-    if in_hand().contains(&service.id) || in_the_way().exists().await? || backups::is_under_way(service.id).await? {
+    if is_in_hand(service.id) || in_the_way().exists().await? || backups::is_under_way(service.id).await? {
         return Ok(None);
     }
 
@@ -738,10 +754,7 @@ pub(crate) async fn run_waiting(service_id: u64, hub: Hub) -> laravel::Result<()
 /// that waited for a restore that failed ends here instead: the volumes may be half restored.
 /// When what it waited for was given up and something else runs by now, it goes on waiting.
 async fn hand_over(service_id: u64) -> laravel::Result<Option<u64>> {
-    while !in_hand().contains(&service_id)
-        && !is_under_way(service_id).await?
-        && !backups::is_under_way(service_id).await?
-    {
+    while !is_in_hand(service_id) && !is_under_way(service_id).await? && !backups::is_under_way(service_id).await? {
         let Some(mut deployment) = waiting(service_id).await? else {
             return Ok(None);
         };

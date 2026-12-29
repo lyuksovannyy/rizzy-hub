@@ -349,7 +349,7 @@ async fn plan_copies(backup: &Backup) -> laravel::Result<()> {
 /// leaves contents that must not push out a good backup.
 pub async fn claim(service: &Service, trigger: &str) -> laravel::Result<Option<Backup>> {
     let _handover = deploys::HANDOVER.lock().await;
-    if busy(service).await? {
+    if deploys::is_in_hand(service.id) || busy(service).await? {
         return Ok(None);
     }
     if trigger == "schedule" {
