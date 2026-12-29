@@ -1335,6 +1335,7 @@ async fn a_commit_is_finished_from_the_row_alone(app: Application) -> laravel::R
         assert_eq!(wiki.runs("web"), Some(web));
         assert_eq!(wiki.containers(), ["db", "web"]);
         assert_eq!(wiki.service().await?.status, "running");
+        wiki.removed().await?;
     }
 
     Ok(())
@@ -1746,6 +1747,7 @@ async fn a_service_may_exit_until_a_job_beside_it_is_through(app: Application) -
             place(log, "▸ Watch worker for") < place(log, "▸ Stop the old web"),
             "{log}"
         );
+        wiki.removed().await?;
     }
 
     Ok(())

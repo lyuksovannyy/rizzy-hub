@@ -323,6 +323,7 @@ async fn a_commit_goes_on_wherever_it_was_cut(app: Application) -> laravel::Resu
             calls.iter().any(|call| call.contains(":/icon.png")),
             "what follows a deploy is done too: {calls:#?}"
         );
+        wiki.removed().await?;
     }
 
     Ok(())
@@ -375,6 +376,7 @@ async fn a_commit_never_ends_with_a_new_container_that_is_down(app: Application)
                 assert_eq!(wiki.runs("web"), Some(web));
                 assert_eq!(service.status, "running");
             }
+            wiki.removed().await?;
         }
     }
 
@@ -406,6 +408,7 @@ async fn a_commit_never_ends_with_a_new_container_that_is_down(app: Application)
         assert!(log(&ended).trim_end().ends_with(said), "{}", log(&ended));
         assert_eq!(standing(&wiki), old);
         assert_eq!(wiki.containers(), ["db", "web"]);
+        wiki.removed().await?;
     }
 
     // On a first deploy there is nothing to go back to, and still it is no success.
@@ -533,6 +536,7 @@ async fn an_old_container_that_came_back_stops_before_the_new_one_starts_again(
             assert_eq!(ended.status, "succeeded", "{}", log(&ended));
             assert_eq!(wiki.runs("db"), Some(db));
         }
+        wiki.removed().await?;
     }
 
     Ok(())
@@ -1193,6 +1197,7 @@ async fn a_restore_elsewhere_that_fails_leaves_the_deploy_to_its_machine(app: Ap
         let service = wiki.service().await?;
         assert_eq!(service.status, "running", "{case}");
         assert!(rollbacks::current(&service).await?.is_some(), "{case}");
+        wiki.removed().await?;
     }
 
     Ok(())

@@ -207,6 +207,11 @@ impl Wiki {
         Service::find_or_fail(self.service.id).await
     }
 
+    /// Takes the service off the hub, so another one of the same test can have its port.
+    pub async fn removed(&self) -> laravel::Result<()> {
+        self.service().await?.delete().await
+    }
+
     pub async fn latest(&self) -> laravel::Result<Deployment> {
         let latest = Deployment::query().order_by(Deployment::id.desc()).first().await?;
         Ok(latest.expect("something was deployed"))
