@@ -11,6 +11,8 @@ export interface Hit {
     sub: string;
     href: string;
     icon: IconName;
+    /** What it was called before: it answers to that as to its title. */
+    former?: string;
     /** Other words people type for it. */
     also?: string;
     /** What its owner says it is for. */
@@ -19,19 +21,20 @@ export interface Hit {
     look?: Partial<Look>;
 }
 
-const page = (title: string, href: string, icon: IconName, also?: string): Hit => ({
+const page = (title: string, href: string, icon: IconName, also?: string, former?: string): Hit => ({
     title,
     sub: 'Page',
     href,
     icon,
     also,
+    former,
 });
 
 export const pages: Hit[] = [
     page('Home', '/', 'home', 'startpage'),
     page('Projects', '/projects', 'projects'),
     page('Deployments', '/deployments', 'clock', 'history'),
-    page('Supported services', '/apps', 'apps', 'apps install catalog'),
+    page('Supported services', '/apps', 'apps', 'install catalog', 'Apps'),
     page('Containers', '/containers', 'containers', 'docker podman'),
     page('Images', '/images', 'images'),
     page('Volumes', '/volumes', 'volumes'),
@@ -69,12 +72,17 @@ const kinds: Record<Kind, { label: string; icon: IconName }> = {
 
 /** How well a hit answers: -1 it is called that, 0 its name starts so, 1 a word of it does, 2 inside its name, 3 in what else is known of it. */
 function rank(hit: Hit, text: string): number | null {
-    const title = hit.title.toLowerCase();
-    if (title === text) return -1;
-    if (title.startsWith(text)) return 0;
-    if (title.split(/[\s.\-_/]+/).some((word) => word.startsWith(text))) return 1;
-    if (title.includes(text)) return 2;
-    return holds(text, hit.title, hit.sub, hit.also, hit.summary) ? 3 : null;
+    const called = Math.min(rankName(hit.title, text), rankName(hit.former ?? '', text));
+    if (called <= 2) return called;
+    return holds(text, hit.title, hit.former, hit.sub, hit.also, hit.summary) ? 3 : null;
+}
+
+function rankName(called: string, text: string): number {
+    const name = called.toLowerCase();
+    if (name === text) return -1;
+    if (name.startsWith(text)) return 0;
+    if (name.split(/[\s.\-_/]+/).some((word) => word.startsWith(text))) return 1;
+    return name.includes(text) ? 2 : Infinity;
 }
 
 /** Whether every word of `text` is somewhere in these. */
@@ -86,7 +94,7 @@ function holds(text: string, ...places: (string | undefined)[]): boolean {
 /** The summary of a hit that nothing else on its line explains. */
 export function summaryThatAnswers(hit: Hit, typed: string): string | null {
     const text = typed.trim().toLowerCase();
-    return hit.summary && !holds(text, hit.title, hit.sub, hit.also) ? hit.summary : null;
+    return hit.summary && !holds(text, hit.title, hit.former, hit.sub, hit.also) ? hit.summary : null;
 }
 
 /**

@@ -24,6 +24,14 @@ test('what a thing is, where it is and what else it is called find it too', () =
     expect(titles(pages, '  ')).toEqual([]);
 });
 
+test('a page is found by its former name as by its name, where only names count too', () => {
+    const named = (text: string) => search([hit('Installed apps', 'Project'), ...pages], text, 6, true);
+    expect(named('apps').map(({ title }) => title)).toEqual(['Supported services', 'Installed apps']);
+    expect(named('app')[0].href).toBe('/apps');
+    expect(named('catalog')).toEqual([]);
+    expect(titles(pages, 'apps catalog')).toEqual(['Supported services']);
+});
+
 test('two entries of one name and address are one result, and other addresses stay', () => {
     const app = appHits([{ key: 't3code', name: 'T3 Code' }]);
     expect(titles([...pages, ...app], 't3 code')).toEqual(['T3 Code']);
