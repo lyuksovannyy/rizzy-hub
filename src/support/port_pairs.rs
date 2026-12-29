@@ -143,12 +143,29 @@ fn entry_for(published: &[Published], port: u16, protocol: Protocol) -> Option<(
         .find_map(|entry| Some((entry, entry.container_behind(port)?)))
 }
 
-/// The first single TCP port, where a service most likely answers a browser.
+/// The first single TCP port, where a service most likely answers a browser, or else the first one of a
+/// range.
 pub fn first_web_port(published: &[Published]) -> Option<(u16, u16)> {
-    published
-        .iter()
-        .find(|entry| entry.is_reached() && !entry.udp && entry.more == 0)
+    let single = reached_by_tcp(published).find(|entry| entry.more == 0);
+
+    single
+        .or_else(|| reached_by_tcp(published).next())
         .map(|entry| (entry.host, entry.container))
+}
+
+/// The pair by which the proxy finds the container's port `container`.
+pub fn pair_to(published: &[Published], container: u16) -> Option<(u16, u16)> {
+    reached_by_tcp(published).find_map(|entry| {
+        let offset = container
+            .checked_sub(entry.container)
+            .filter(|offset| *offset <= entry.more)?;
+
+        Some((entry.host.checked_add(offset)?, container))
+    })
+}
+
+fn reached_by_tcp(published: &[Published]) -> impl Iterator<Item = &Published> {
+    published.iter().filter(|entry| entry.is_reached() && !entry.udp)
 }
 
 /// Where a domain leads, once what was typed is held against the Compose file.
@@ -250,7 +267,12 @@ mod tests {
         );
 
         assert_eq!(first_web_port(&published[1..]), Some((3000, 3000)));
-        assert_eq!(first_web_port(&published[2..]), None);
+        assert_eq!(first_web_port(&published[2..]), Some((9000, 7000)), "a range at last");
+        assert_eq!(first_web_port(&published[4..]), None);
+        assert_eq!(pair_to(&published, 7002), Some((9002, 7002)));
+        for unreached in [53, 5432, 7003] {
+            assert_eq!(pair_to(&published, unreached), None);
+        }
 
         let settled = |typed: &str, protocol| {
             settle(parse_pair(typed).unwrap(), Some(&published), protocol)

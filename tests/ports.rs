@@ -1826,6 +1826,63 @@ async fn the_hubs_own_name_follows_its_service_to_another_port(app: Application)
     Ok(())
 }
 
+/// A dependency starts first, and its port comes first with it.
+#[laravel::test(app = wiki::hub)]
+async fn the_hubs_own_name_goes_where_its_container_port_is_published(app: Application) -> laravel::Result<()> {
+    let (server, _) = home("container-port").await?;
+    proxy_on(&server, None).await?;
+    let blog = installed(&app, "Blog", "8080:80").await?;
+    let own = async || {
+        ServiceDomain::query()
+            .filter(ServiceDomain::managed.eq(true))
+            .first_or_fail()
+            .await
+    };
+    let deployed = async |services: &str| -> laravel::Result<(String, i64, Option<i64>)> {
+        blog.save_compose("ports", services).await?;
+        let ended = blog.deploy().await?;
+        until(async || Ok(Deployment::find_or_fail(ended.id).await?.runner.is_none())).await?;
+        let ended = Deployment::find_or_fail(ended.id).await?;
+        assert_eq!(ended.status, "succeeded", "{ended:?}");
+        let own = own().await?;
+        Ok((log(&ended).to_owned(), own.port, own.container_port))
+    };
+    let web = |ports: &str| format!("  web:\n    image: APP-web:latest\n    ports: [{ports}]\n");
+    let beside_db = |ports: &str| {
+        format!(
+            "{}    depends_on: [db]\n  db:\n    image: APP-db:1\n    ports: ['5432:5432']\n",
+            web(ports)
+        )
+    };
+    let (_, port, _) = deployed(&web("'8080:80'")).await?;
+    assert_eq!(port, 8080);
+    let hostname = own().await?.hostname;
+
+    let (said, port, container) = deployed(&beside_db("'8081:80'")).await?;
+    assert_eq!((port, container), (8081, Some(80)), "{said}");
+    assert!(said.contains(&format!("{hostname} leads to port 8081 now.")), "{said}");
+    let (said, port, container) = deployed(&beside_db("'9000-9002:79-81'")).await?;
+    assert_eq!((port, container), (9001, Some(80)), "in a range: {said}");
+
+    // Nothing leads to 80 any more, and a range is all there is.
+    let (said, port, container) = deployed(&web("'9100-9101:3000-3001'")).await?;
+    assert_eq!((port, container), (9100, Some(3000)), "{said}");
+    let nowhere = format!(
+        "! {hostname} still leads to port 9100, where Blog no longer answers: whoever gets that port \
+         answers under the name. It follows once Blog is deployed with a TCP port the proxy reaches."
+    );
+    assert!(!said.contains(&nowhere), "{said}");
+    for ports in ["", "'9200:80/udp'", "'127.0.0.1:9200:80'"] {
+        let (said, port, _) = deployed(&web(ports)).await?;
+        assert_eq!(port, 9100, "{ports}");
+        assert!(said.contains(&nowhere), "{ports}: {said}");
+    }
+    let (said, port, _) = deployed(&web("'8082:80'")).await?;
+    assert_eq!(port, 8082, "{said}");
+
+    Ok(())
+}
+
 /// Its file reads the port from a database of its project, which is on another server and goes away.
 #[laravel::test(app = wiki::hub)]
 async fn a_service_holds_the_port_it_was_deployed_with_when_a_variable_goes(app: Application) -> laravel::Result<()> {

@@ -2236,7 +2236,8 @@ pub async fn ensure_internal(hub: &Hub, service: &Service) -> laravel::Result<Op
 
 /// Leads the service's own WireGuard name to the port it publishes now, once a deploy took the one it led
 /// to out of the file: whoever gets that port next would answer under the name. Goes by what was deployed,
-/// not by what is saved. A name that somebody added is theirs to change.
+/// not by what is saved. A name that somebody added is theirs to change. One that has nowhere to go stays,
+/// because it may have a sign-in that a new one would come without, and the log says so.
 pub async fn follow_ports(hub: &Hub, service: &Service, deployed: &Deployment) -> laravel::Result<Option<String>> {
     let Some(compose) = &deployed.compose else {
         return Ok(None);
@@ -2257,11 +2258,20 @@ pub async fn follow_ports(hub: &Hub, service: &Service, deployed: &Deployment) -
     if port_pairs::is_reached(&published, domain.port, Protocol::Http) {
         return Ok(None);
     }
-    let Some((port, container_port)) = port_pairs::first_web_port(&published) else {
-        return Ok(None);
+    let hostname = domain.hostname.clone();
+    // Whatever starts first has the first port, and that may be the service's database.
+    let same = domain
+        .container_port
+        .and_then(|port| u16::try_from(port).ok())
+        .and_then(|port| port_pairs::pair_to(&published, port));
+    let Some((port, container_port)) = same.or_else(|| port_pairs::first_web_port(&published)) else {
+        let (port, service) = (domain.port, &service.name);
+        return Ok(Some(format!(
+            "! {hostname} still leads to port {port}, where {service} no longer answers: whoever gets that port \
+             answers under the name. It follows once {service} is deployed with a TCP port the proxy reaches."
+        )));
     };
 
-    let hostname = domain.hostname.clone();
     let to = Change {
         proxy: Proxy::find_or_fail(domain.proxy_id).await?,
         outside: None,
