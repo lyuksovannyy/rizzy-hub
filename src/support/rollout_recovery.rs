@@ -14,8 +14,8 @@ use crate::models::{Deployment, Service};
 use crate::support::deploys::{self, End, Ending};
 use crate::support::notifications::{self, Kind, Message};
 use crate::support::operations::{self, CUT_OFF};
-use crate::support::rollbacks;
 use crate::support::rollouts::{self, Held, Phase, Way};
+use crate::support::{image_updates, rollbacks};
 
 const UNREADABLE: &str = "The hub restarted before this finished, and can't read how far it came. Deploy it again.";
 
@@ -117,6 +117,12 @@ async fn finish_or_undo(mut deployment: Deployment, was_let_go: bool, hub: &Hub)
             Some(failure) => format!("Cancelled. It had failed before that: {failure}"),
             None => deploys::CANCELLED.to_owned(),
         };
+        // Its runner never saw the cancel, so nothing says that an image of an update is bad.
+        if held.reason.is_none()
+            && let Err(error) = image_updates::blame(&deployment, None).await
+        {
+            tracing::error!(deployment = deployment.id, %error, "Every image of an update counts as bad");
+        }
         if rollouts::call_off(&mut deployment, &reason, true).await.is_err() {
             return Ok(());
         }

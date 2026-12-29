@@ -1,6 +1,8 @@
 //! Deploys that lose the hub or their machine on the way, against a stand-in for `podman`.
 
-use app::models::{Backup, BackupCopy, Deployment, Notification, S3Destination, Server, Service};
+use app::models::{
+    Backup, BackupCopy, Deployment, ImageChange, ImageUpdate, Notification, S3Destination, Server, Service,
+};
 use app::support::deploys::{self, Action, Cancellation};
 use app::support::rollouts::{self, Phase};
 use app::support::{operations, restores, rollbacks, rollout_recovery};
@@ -905,6 +907,52 @@ async fn a_cancelled_deploy_that_is_cut_off_ends_as_cancelled(app: Application) 
         assert_eq!(wiki.service().await?.status, "running", "{at}");
     }
     assert_eq!(failures_told().await?, 0);
+
+    // Nobody found out whether the image of an update works, so it may be tried again.
+    for is_cancelled in [true, false] {
+        let service = wiki.service().await?;
+        ImageUpdate::query().delete().await?;
+        create!(ImageUpdate {
+            service_id: service.id,
+            compose_service: "web",
+            image: "web:latest",
+            state: "available",
+        })
+        .await?;
+        wiki.image("web");
+        let change = ImageChange {
+            image: "web:latest".into(),
+            from: Some("sha256:aa".into()),
+            to: "sha256:bb".into(),
+            version: None,
+        };
+        let runs = rollbacks::current(&service).await?.expect("it was deployed").id;
+        let update = deploys::claim_update(&service, runs, [("web".to_owned(), change)].into())
+            .await?
+            .expect("nothing else is going on");
+        wiki.put("hold", "^start next");
+        let before = wiki.calls().len();
+        let running = laravel::task::spawn(deploys::running(update.id, Action::Deploy, wiki.hub()));
+        until(async || Ok(wiki.calls()[before..].iter().any(|call| call.starts_with("start next")))).await?;
+        let mut row = Deployment::find_or_fail(update.id).await?;
+        if is_cancelled {
+            assert_eq!(deploys::cancel(&mut row).await?, Cancellation::Asked);
+        }
+        abandoned_by_its_hub(update.id).await?;
+        wiki.take("hold");
+        running.await??;
+        let ended = tended(&app, &wiki, update.id).await?;
+
+        assert_eq!(ended.status == "cancelled", is_cancelled, "{}", log(&ended));
+        let noted = ImageUpdate::query().first().await?.expect("it is watched");
+        assert_eq!(
+            noted.failed_digests.is_none(),
+            is_cancelled,
+            "{:?}",
+            noted.failed_digests
+        );
+        assert_eq!(standing(&wiki), old);
+    }
 
     Ok(())
 }
