@@ -163,8 +163,24 @@ test('an emptied version holds back the details, not the text beside them', asyn
     expect(postJson).toHaveBeenCalledTimes(2);
 });
 
-test('a version longer than the hub takes cannot be typed', () => {
-    expect(dialog().versionField().maxLength).toBe(64);
+test('a version longer than a tag may be is said, and never sent or cut', async () => {
+    const { type, version, wait, versionField, parts } = dialog();
+    const said = () => parts().find(({ props }) => props.role === 'alert')?.props.children;
+    version('1'.repeat(128));
+    expect(said()).toBeUndefined();
+    await wait(600);
+    expect(vi.mocked(postJson).mock.lastCall?.[1]).toMatchObject({ change: 'details', version: '1'.repeat(128) });
+
+    const long = '1'.repeat(129);
+    version(long);
+    expect(said()).toBe('Type a shorter version: a tag has at most 128 characters.');
+    expect(versionField().value).toBe(long);
+    expect(versionField()['aria-invalid']).toBe(true);
+    vi.mocked(postJson).mockClear();
+    type(taken);
+    expect(await wait(600)).toEqual([80]);
+    await wait(20000);
+    expect(vi.mocked(postJson).mock.calls.map(([, sent]) => (sent as { change: string }).change)).toEqual(['block']);
 });
 
 test('the health check example stays under the text until it is closed', async () => {

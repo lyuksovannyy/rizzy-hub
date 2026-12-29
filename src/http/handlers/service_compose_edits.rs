@@ -38,8 +38,8 @@ pub struct ComposeEdit {
     pub display_name: Sometimes<Option<String>>,
     #[validate(max_length(2000))]
     pub icon: Sometimes<Option<String>>,
-    /// Also of a new database, where empty means the newest.
-    #[validate(max_length(64))]
+    /// Also of a new database, where empty means the newest. As long as an image's tag may be.
+    #[validate(max_length(128))]
     pub version: Option<String>,
     #[validate(one_of("off", "same_tag", "patch"))]
     pub update: Option<String>,

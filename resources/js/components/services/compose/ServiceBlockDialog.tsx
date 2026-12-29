@@ -74,6 +74,11 @@ export function stillTyped(
 /** Whether the tag was emptied. The hub leaves it as it is then, so the dialog must not look as if it went. */
 export const isVersionMissing = ({ version }: Partial<Details>) => version?.trim() === '';
 
+/** The most characters the tag of an image may have. The hub refuses a longer one. */
+const LONGEST = 128;
+
+const isTooLong = ({ version }: Partial<Details>) => (version?.length ?? 0) > LONGEST;
+
 /** Whether another first number was chosen, which a database's data may not survive. */
 export const isAnotherMajor = (from: string | null, to: string) =>
     /^v?\d/.test(from ?? '') &&
@@ -229,8 +234,8 @@ export default function ServiceBlockDialog({
     useEffect(() => {
         const fields = JSON.parse(changes) as Partial<Details>;
         const isChanged = Object.keys(fields).length > 0;
-        // The hub would leave an emptied version as it was, so the details wait; the text beside them doesn't.
-        const isHeld = isVersionMissing(fields);
+        // The hub can't take these versions, so the details wait; the text beside them doesn't.
+        const isHeld = isVersionMissing(fields) || isTooLong(fields);
         const sendsDetails = isChanged && !isHeld;
         if (sending || texts.compose !== compose || (!retyped && !sendsDetails)) return;
         let current = true;
@@ -289,8 +294,9 @@ export default function ServiceBlockDialog({
 
     const apply = async () => {
         if (!dirty) return onClose();
-        if (isVersionMissing(details)) {
-            setError({ at: 'version', message: `Type a version, like ${block.version}.` });
+        if (isVersionMissing(details) || isTooLong(details)) {
+            if (isVersionMissing(details))
+                setError({ at: 'version', message: `Type a version, like ${block.version}.` });
             document.getElementById(versionId)?.focus();
             return;
         }
@@ -306,6 +312,10 @@ export default function ServiceBlockDialog({
         if (checkButton.current) checkButton.current.focus();
         else editor.current?.focus();
     };
+
+    const versionError = isTooLong(details)
+        ? `Type a shorter version: a tag has at most ${LONGEST} characters.`
+        : error?.at === 'version' && error.message;
 
     const problem = (at: 'block' | 'details' | 'volume') =>
         error?.at === at && (
@@ -352,10 +362,9 @@ export default function ServiceBlockDialog({
                         <Autocomplete
                             id={versionId}
                             value={shown.version}
-                            maxLength={64}
                             disabled={block.version_reason !== null}
                             placeholder={block.version_reason ? '' : (block.version ?? 'latest')}
-                            aria-invalid={error?.at === 'version' ? true : undefined}
+                            aria-invalid={versionError ? true : undefined}
                             aria-describedby={`${versionId}-help`}
                             onChange={(version) => type({ version })}
                             listLabel="Versions"
@@ -371,9 +380,9 @@ export default function ServiceBlockDialog({
                             }))}
                         />
                         <div id={`${versionId}-help`} className="mt-1.5 text-xs">
-                            {error?.at === 'version' ? (
+                            {versionError ? (
                                 <p role="alert" className="error">
-                                    {error.message}
+                                    {versionError}
                                 </p>
                             ) : block.version_reason ? (
                                 <Reason>{block.version_reason}</Reason>
@@ -439,7 +448,9 @@ export default function ServiceBlockDialog({
                                     if (example) return closeExample();
                                     if (!check_example) return;
                                     flushSync(() => setExample({ text: check_example, replaces: check !== 'missing' }));
-                                    checkExample.current?.focus();
+                                    checkExample.current?.focus({ preventScroll: true });
+                                    // The text it goes into stays in its place wherever the first words show without that.
+                                    checkExample.current?.querySelector('p')?.scrollIntoView({ block: 'nearest' });
                                 }}
                             >
                                 Health check example
@@ -472,7 +483,7 @@ export default function ServiceBlockDialog({
                         />
                     </div>
                     {problem('block')}
-                    {/* Under the text it goes into, which stays where it is. */}
+                    {/* Under the text it goes into, so that opening and closing it never push that away. */}
                     {example && (
                         <CheckExample
                             ref={checkExample}
@@ -517,7 +528,7 @@ export function CheckExample({
             className="min-w-0 space-y-3 border-l-2 border-line py-1 pl-4"
         >
             <legend className="sr-only">Health check example</legend>
-            <p id={id} className="max-w-prose text-sm text-fg-muted">
+            <p id={id} className="max-w-prose scroll-mb-16 text-sm text-fg-muted">
                 With a health check the hub keeps the old version until the new one is healthy. Copy this, change it to
                 fit, and paste it at the end of the text above.
                 {replaces && ' Remove the healthcheck that is there first.'}

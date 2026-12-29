@@ -519,7 +519,7 @@ pub fn generate_secret() -> String {
 
 /// An image tag, such as `11.8` or `16-alpine`.
 pub fn is_valid_version(version: &str) -> bool {
-    version.len() <= 64
+    version.len() <= 128
         && version.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
         && version
             .chars()

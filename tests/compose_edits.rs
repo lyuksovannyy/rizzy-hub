@@ -109,6 +109,11 @@ async fn details_change_labels_and_version_and_store_nothing(app: Application) -
         assert!(refusal(&answer).starts_with(reason), "{answer}");
     }
 
+    let longest = "1".repeat(128);
+    let body = json!({ "change": "details", "service": "web", "compose": COMPOSE, "version": longest });
+    let answer = edit(&app, &session, &service, body).await;
+    assert_eq!(answer["blocks"][0]["version"], longest);
+
     let homepage = "services:\n  web:\n    image: x\n    labels:\n      homepage.name: Old\n";
     let answer = edit(
         &app,
