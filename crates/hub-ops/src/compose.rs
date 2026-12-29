@@ -1176,7 +1176,7 @@ fn is_port(spec: &str) -> bool {
     let (ports, protocol) = spec.split_once('/').unwrap_or((spec, "tcp"));
     let mut parts = ports.rsplitn(3, ':');
     let (container, host, address) = (parts.next().unwrap_or_default(), parts.next(), parts.next());
-    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    let is_number = |text: &str| text.bytes().all(|byte| byte.is_ascii_digit()) && text.parse::<u16>().is_ok();
     let is_range = |text: &str| {
         text.split_once('-')
             .map_or_else(|| is_number(text), |(first, last)| is_number(first) && is_number(last))
@@ -1919,8 +1919,8 @@ services:
 
     #[test]
     fn a_port_that_is_none_is_named_by_its_place_and_never_quoted() {
-        // The second kind would pass for a port by its first letter, and get to the engine.
-        for secret in ["hunter2-secret", "5ecret"] {
+        // The others would pass for a port by their first letter or all of them, and get to the engine.
+        for secret in ["hunter2-secret", "5ecret", "9876543210", "65536"] {
             let env = BTreeMap::from([("SECRET".to_owned(), secret.to_owned())]);
             for entry in [
                 "'${SECRET}:80'",
