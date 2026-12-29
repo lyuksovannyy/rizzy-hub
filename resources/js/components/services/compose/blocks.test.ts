@@ -1,8 +1,10 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, test, vi } from 'vite-plus/test';
 
 import { addedNote } from '@/components/services/compose/AddDatabase';
 import { countVariables, withVariables } from '@/components/services/compose/EnvironmentText';
-import { isMixed } from '@/components/services/compose/ServiceBlocks';
+import { BlockCard, isMixed } from '@/components/services/compose/ServiceBlocks';
 import { isRetyped, runSteps, stepsOf } from '@/components/services/compose/blockSteps';
 import { unsetIn } from '@/components/services/compose/ComposeText';
 import {
@@ -26,6 +28,7 @@ const block: ComposeBlock = {
     update: 'off',
     ports: [],
     volumes: [],
+    check: 'in_file',
     text: 'web:\n  image: nginx:1.27\n',
     version_reason: null,
     update_reason: null,
@@ -155,4 +158,21 @@ test('a file with several applications and databases is grouped by kind, a small
     expect(isMixed([block, block, db, db])).toBe(true);
     expect(isMixed([block, db])).toBe(false);
     expect(isMixed([block, block, block, block])).toBe(false);
+});
+
+test('a card says what a deploy can tell without a health check, and nothing where one is not needed', () => {
+    const said = (check: ComposeBlock['check']) => {
+        const card = createElement(BlockCard, { block: { ...block, check }, actions: null });
+        return /No health check[^<]*|Health check[^<]*|Its healthcheck[^<]*/.exec(renderToStaticMarkup(card))?.[0];
+    };
+
+    expect(said('in_file')).toBeUndefined();
+    expect(said('not_needed')).toBeUndefined();
+    expect(said('missing')).toBe(
+        'No health check in the file. Unless its image has one, a deploy can only tell that it starts.',
+    );
+    expect(said('no_test')).toBe(
+        'Its healthcheck names no test, so the hub ignores it. Unless its image has one, a deploy can only tell that it starts.',
+    );
+    expect(said('off')).toBe('Health check switched off. A deploy can only tell that it starts.');
 });

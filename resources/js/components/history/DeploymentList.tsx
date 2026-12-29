@@ -113,7 +113,9 @@ export function actionsOf(
         return {
             primary: {
                 label: row.trigger === 'rollback' ? 'Cancel rollback' : 'Cancel deploy',
-                reason: row.cancelling ? 'It stops after the step that runs now, or once its machine lets it.' : null,
+                reason: row.cancelling
+                    ? 'It stops after the command that runs now, or once its machine lets it.'
+                    : null,
                 onSelect: () =>
                     router.post(`/deployments/${row.uuid}/cancels`, {}, { preserveScroll: true, async: true }),
             },

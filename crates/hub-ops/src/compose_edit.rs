@@ -4,7 +4,7 @@
 //! No edit is trusted. The file is parsed before and after, and unless the intended value is the
 //! only difference, the edit is refused in words for the user.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use serde::Serialize;
@@ -14,7 +14,8 @@ use crate::compose::{declared_volumes, interpolate, pairs, port, scalar};
 use crate::compose_database::Refusal;
 use crate::database::is_valid_version;
 use crate::labels::{ICON_LABEL, UPDATE_LABEL, displays_in, wants_update};
-use crate::{Display, Engine, VolumeKind, is_valid_name, labels};
+use crate::rollout::{is_one_shot, is_to_stay};
+use crate::{Display, Engine, Health, Stack, VolumeKind, is_valid_name, labels};
 
 /// One Compose service as its card shows it and its form edits it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -33,6 +34,8 @@ pub struct ComposeBlock {
     pub update: labels::Update,
     pub ports: Vec<String>,
     pub volumes: Vec<BlockVolume>,
+    /// What the file says about a health check.
+    pub check: BlockCheck,
     /// Its piece of the file, from its name on. Empty when `reason` says why it has none.
     pub text: String,
     /// Why its version can't be changed here.
@@ -41,6 +44,19 @@ pub struct ComposeBlock {
     pub update_reason: Option<String>,
     /// Why it can only be edited in the full text.
     pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockCheck {
+    /// Also one the parser refuses, which it says elsewhere.
+    InFile,
+    Off,
+    /// Its `healthcheck:` names no test, so it counts for nothing.
+    NoTest,
+    Missing,
+    /// It is a job: what counts is that it ends.
+    NotNeeded,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -371,6 +387,7 @@ pub fn blocks(text: &str, env: &BTreeMap<String, String>) -> Vec<ComposeBlock> {
     let file = Lines::of(text);
     let displays = displays_in(text, env);
     let declared = declared_volumes(root.get("volumes"));
+    let jobs = jobs_of(services, env);
     let filled = |text: String| interpolate(&text, env, &mut Vec::new()).unwrap_or(text);
 
     services
@@ -412,6 +429,10 @@ pub fn blocks(text: &str, env: &BTreeMap<String, String>) -> Vec<ComposeBlock> {
             };
 
             ComposeBlock {
+                check: match jobs.contains(&service) {
+                    true => BlockCheck::NotNeeded,
+                    false => check_of(body, env),
+                },
                 version: image.as_deref().and_then(version_of),
                 version_reason: match (&written, built) {
                     (_, true) => Some(BUILT.into()),
@@ -451,6 +472,53 @@ pub fn blocks(text: &str, env: &BTreeMap<String, String>) -> Vec<ComposeBlock> {
 
 const BUILT: &str = "Its image is built from the repository.";
 const TOP_VOLUMES: &str = "The top-level `volumes:` is not written one volume per line. Change it in the full text.";
+
+/// Asks the parser about a part of a file. The whole of a draft may not be deployable yet.
+fn read_part(services: Mapping, env: &BTreeMap<String, String>) -> Option<Stack> {
+    let file = Mapping::from_iter([("services".into(), services.into())]);
+
+    Stack::parse("part", &serde_norway::to_string(&file).ok()?, env).ok()
+}
+
+/// `body` with only the keys in `keys`, and an image, which the parser asks for.
+fn only(body: &Value, keys: &[&str]) -> Value {
+    let kept = keys
+        .iter()
+        .filter_map(|key| Some(((*key).into(), body.get(key)?.clone())));
+
+    Mapping::from_iter(kept.chain([("image".into(), "x".into())])).into()
+}
+
+/// The services that do their work once and end.
+fn jobs_of(services: &Mapping, env: &BTreeMap<String, String>) -> BTreeSet<String> {
+    let part = services
+        .iter()
+        .map(|(name, body)| (name.clone(), only(body, &["restart", "ports", "depends_on"])))
+        .collect();
+    let Some(stack) = read_part(part, env) else {
+        return BTreeSet::new();
+    };
+
+    stack
+        .services
+        .iter()
+        .filter(|service| is_one_shot(&stack, service) && !is_to_stay(&stack, service))
+        .map(|service| service.name.clone())
+        .collect()
+}
+
+fn check_of(body: &Value, env: &BTreeMap<String, String>) -> BlockCheck {
+    if body.get("healthcheck").is_none() {
+        return BlockCheck::Missing;
+    }
+    let part = Mapping::from_iter([("part".into(), only(body, &["healthcheck"]))]);
+
+    match read_part(part, env).map(|stack| stack.services[0].health.clone()) {
+        Some(None) => BlockCheck::NoTest,
+        Some(Some(Health::Disabled)) => BlockCheck::Off,
+        Some(Some(Health::Check(_))) | None => BlockCheck::InFile,
+    }
+}
 
 fn shown_port(entry: &Value, filled: &impl Fn(String) -> String) -> Option<String> {
     let mut entry = entry.clone();
@@ -1646,5 +1714,77 @@ volumes:
         assert_eq!(built.icon.as_deref(), Some("cart"));
         assert_eq!(built.version_reason.as_deref(), Some(BUILT));
         assert!(blocks("services: [", &env).is_empty() && blocks("", &env).is_empty());
+    }
+    /// What the cards of a file say about its health checks, by service.
+    fn checks(file: &str) -> Vec<(String, BlockCheck)> {
+        let env = BTreeMap::from([("KIND".to_owned(), "NONE".to_owned())]);
+
+        blocks(file, &env)
+            .into_iter()
+            .map(|block| (block.service, block.check))
+            .collect()
+    }
+
+    #[test]
+    fn a_card_says_whether_there_is_a_health_check() {
+        use BlockCheck::*;
+
+        let file = r#"
+services:
+  tested: {image: x, healthcheck: {test: [CMD, "true"], interval: 5s}}
+  refused: {image: x, healthcheck: {test: [CURL, x]}}
+  off: {image: x, healthcheck: {disable: true}}
+  by_variable: {image: x, healthcheck: {test: ["${KIND}"]}}
+  none: {image: x, healthcheck: {test: [NONE]}}
+  tuned: {image: x, healthcheck: {interval: 5s}}
+  silent: {image: x}
+  job: {image: x, restart: "no", healthcheck: {disable: true}}
+"#;
+        let expected = [
+            ("tested", InFile),
+            ("refused", InFile),
+            ("off", Off),
+            ("by_variable", Off),
+            ("none", Off),
+            ("tuned", NoTest),
+            ("silent", Missing),
+            ("job", NotNeeded),
+        ]
+        .map(|(service, check)| (service.to_owned(), check));
+        assert_eq!(checks(file), expected);
+        // A draft that can't be deployed says the same.
+        let draft = file.replace("silent: {image: x}", "silent: {volumes: 3}");
+        assert!(Stack::parse("s", &draft, &BTreeMap::new()).is_err());
+        assert_eq!(checks(&draft), expected);
+        assert_eq!(serde_json::to_value(NoTest).unwrap(), "no_test");
+    }
+
+    #[test]
+    fn only_a_job_needs_no_check() {
+        use BlockCheck::*;
+
+        let file = r#"
+services:
+  web:
+    image: x
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      seed: {condition: service_started}
+  migrate: {image: x, restart: on-failure}
+  seed: {image: x, restart: "no"}
+  worker: {image: x, restart: on-failure}
+  api: {image: x, restart: "on-failure:3", ports: ["80:80"]}
+"#;
+        assert_eq!(
+            checks(file),
+            [
+                ("web", Missing),
+                ("migrate", NotNeeded),
+                ("seed", NotNeeded),
+                ("worker", Missing),
+                ("api", Missing),
+            ]
+            .map(|(service, check)| (service.to_owned(), check))
+        );
     }
 }

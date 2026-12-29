@@ -52,6 +52,14 @@ test('a deployment is offered only what can still be brought back', () => {
     expect(labels({ rollback: { reason: 'It is from before.' } })).toEqual([]);
 });
 
+test('a cancel that was asked for says when it takes hold', () => {
+    const running = { ...row('deploy', 'manual'), status: 'running' as const, cancelling: true };
+    expect(actionsOf(running, null, () => {}).primary).toMatchObject({
+        label: 'Cancel deploy',
+        reason: 'It stops after the command that runs now, or once its machine lets it.',
+    });
+});
+
 test('what runs now leads a service, whatever it is', () => {
     const byAction = ofService.groupings[0];
     expect(byAction.key({ ...row('stop', 'manual'), status: 'running' })).toBe(byAction.groups?.[0].key);

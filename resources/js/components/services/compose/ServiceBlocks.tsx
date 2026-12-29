@@ -17,12 +17,22 @@ import Status from '@/components/ui/Status';
 import { shortImage } from '@/lib/containers';
 import type { EngineChoice } from '@/lib/engines';
 import { moreAbout, updateAction } from '@/lib/imageUpdates';
-import type { ComposeBlock } from '@/types/compose';
+import type { BlockCheck, ComposeBlock } from '@/types/compose';
 import type { ImageStanding, ImageStandings } from '@/types/maintenance';
 
 const titleOf = ({ service, display }: ComposeBlock) => display.name || service;
 
 const updateLabels = { off: 'Off', same_tag: 'Same tag', patch: 'Patch versions' } as const;
+
+/** What a deploy can tell without a health check. Said as a fact: it is a choice, not a fault. */
+const checkNotes: Record<BlockCheck, string | null> = {
+    in_file: null,
+    not_needed: null,
+    missing: 'No health check in the file. Unless its image has one, a deploy can only tell that it starts.',
+    no_test:
+        'Its healthcheck names no test, so the hub ignores it. Unless its image has one, a deploy can only tell that it starts.',
+    off: 'Health check switched off. A deploy can only tell that it starts.',
+};
 
 const kindOf = ({ engine }: ComposeBlock) => (engine ? 'database' : 'application');
 
@@ -225,7 +235,7 @@ export default function ServiceBlocks({
 /** How many mounts a card names before it only counts them. */
 const MOUNTS = 3;
 
-function BlockCard({
+export function BlockCard({
     block,
     standing,
     actions,
@@ -234,7 +244,7 @@ function BlockCard({
     standing?: ImageStanding;
     actions: React.ReactNode;
 }) {
-    const { service, display, icon, image, built, ports, volumes, update, reason } = block;
+    const { service, display, icon, image, built, ports, volumes, check, update, reason } = block;
     const title = titleOf(block);
     const more = standing && moreAbout(standing);
     const isFile = /^(repo|container):/.test(icon ?? '');
@@ -290,6 +300,7 @@ function BlockCard({
                     {volumes.length > MOUNTS && <p className="text-fg-muted">and {volumes.length - MOUNTS} more</p>}
                 </div>
             )}
+            {checkNotes[check] && <p className="text-xs text-fg-muted">{checkNotes[check]}</p>}
             {isFile && !display.icon && (
                 <p className="text-xs text-fg-muted">Its icon is shown after the next deploy.</p>
             )}

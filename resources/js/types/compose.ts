@@ -17,6 +17,8 @@ export interface ComposeBlock {
     /** As pairs, `8080:80`. A port alone is one the machine picks. */
     ports: string[];
     volumes: ComposeBlockVolume[];
+    /** What the file says about a health check. */
+    check: BlockCheck;
     /** Its piece of the file, from its name on. Empty when `reason` is set. */
     text: string;
     /** Why its version can't be changed. */
@@ -26,6 +28,9 @@ export interface ComposeBlock {
     /** Why it can only be edited in the full text. */
     reason: string | null;
 }
+
+/** `no_test` has a `healthcheck` that names no test, `not_needed` is a job, which only has to end. */
+export type BlockCheck = 'in_file' | 'off' | 'no_test' | 'missing' | 'not_needed';
 
 export type ComposeUpdate = 'off' | 'same_tag' | 'patch';
 

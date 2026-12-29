@@ -72,6 +72,7 @@ async fn details_change_labels_and_version_and_store_nothing(app: Application) -
     let web = &answer["blocks"][0];
     assert_eq!(web["display"], json!({ "name": "Front page", "icon": "brand:nginx" }));
     assert_eq!((&web["version"], &web["update"]), (&json!("1.28.1"), &json!("patch")));
+    assert_eq!(web["check"], "missing");
     assert_eq!(answer["blocks"][1]["version"], "3");
     assert_eq!(
         answer["blocks"][1]["version_reason"],

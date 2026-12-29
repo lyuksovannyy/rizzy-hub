@@ -61,7 +61,11 @@ function columnsFor(machines: Machine[]): Column<Row>[] {
                 <Status
                     value={row.status}
                     detail={row.status_detail ?? undefined}
-                    hint={row.status === 'running' && !row.health ? 'It runs; it has no health check' : undefined}
+                    hint={
+                        row.status === 'running' && !row.health
+                            ? 'It has no health check, so the hub can only tell that it runs'
+                            : undefined
+                    }
                 />
             ),
             filter: { kind: 'multi', options: containerStatusOptions },

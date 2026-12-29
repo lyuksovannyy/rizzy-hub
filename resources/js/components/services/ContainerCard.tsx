@@ -70,7 +70,11 @@ export default function ContainerCard({
                                     ? undefined
                                     : (status_detail ?? (status === 'running' && !has_check ? 'no check' : undefined))
                             }
-                            hint={status === 'running' && !has_check ? 'It runs; it has no health check' : undefined}
+                            hint={
+                                status === 'running' && !has_check
+                                    ? 'It has no health check, so the hub can only tell that it runs'
+                                    : undefined
+                            }
                         />
                         {isUp(container) && started && (
                             <span className="text-xs text-fg-muted">
