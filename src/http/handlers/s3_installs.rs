@@ -1,4 +1,5 @@
 use hub_ops::garage::{self, Garage};
+use hub_ops::proxy::{Bind, Protocol};
 use laravel::config::Section;
 use laravel::inertia;
 use laravel::model::create;
@@ -9,6 +10,7 @@ use crate::config::hub::Hub;
 use crate::http::handlers::s3_destination_checks;
 use crate::models::{S3Destination, Server};
 use crate::support::catalog::{self, GARAGE};
+use crate::support::proxy_ports::{self, Finding, Listener};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -62,6 +64,12 @@ pub async fn store(hub: Section<Hub>, Valid(form): Valid<NewGarage>) -> laravel:
     let bind = server.wireguard_ip();
     let garage =
         Garage::new(&form.name, port, &form.bucket, bind).map_err(|error| laravel::Error::msg(error.to_string()))?;
+
+    let binds = [bind.map_or(Bind::Everywhere, Bind::Address)];
+    let found = proxy_ports::finding_for_listener(&server, Listener::Garage, Protocol::Tcp, port, &binds).await?;
+    if let Some(finding) = found.filter(Finding::is_error) {
+        invalid!(port => finding.message);
+    }
 
     if let Err(error) = garage.install(&server.ssh(&hub)).await {
         invalid!(server => error.to_string());

@@ -383,6 +383,16 @@ async fn nothing_else_gets_an_outposts_address(app: Application) -> laravel::Res
     .await?;
     let (status, log) = lab.run(&other, Action::Deploy, "deploy").await?;
     assert_eq!(status, "failed");
+    assert!(log.contains("Port 9000 on nas belongs to Outpost on nas."), "{log}");
+
+    // Nor when nobody can say what the outpost published.
+    let ran = Deployment::query().filter(Deployment::service_id.eq(service.id));
+    update!(ran {
+        compose: Some("services: [")
+    })
+    .await?;
+    let (status, log) = lab.run(&other, Action::Deploy, "deploy").await?;
+    assert_eq!(status, "failed");
     assert!(log.contains("where the proxies ask Outpost on nas"), "{log}");
 
     // A raw route would make the proxy itself listen there.

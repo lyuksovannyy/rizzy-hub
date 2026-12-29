@@ -1,5 +1,5 @@
 use app::config::hub::Hub;
-use app::models::{AppInstall, Database, InstallRole, Project, Server, Service, User};
+use app::models::{AppInstall, Database, Deployment, InstallRole, Project, Server, Service, User};
 use app::support::databases::{self, links};
 use app::support::health_watch;
 use hub_ops::Engine;
@@ -110,6 +110,41 @@ async fn databases_on_one_server_get_their_own_wireguard_ports(_app: Application
     database(&project, Some(nas.id), 3306).await?;
     assert_eq!(databases::free_port(Engine::MariaDb, Some(nas.id)).await?, 3307);
     assert_eq!(databases::free_port(Engine::MariaDb, None).await?, 3306);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_database_avoids_the_port_of_a_service(_app: Application) -> laravel::Result<()> {
+    let project = create!(Project { name: "Lab" }).await?;
+    let nas = server("nas", Some("10.213.7.2")).await?;
+    let vps = server("vps", Some("10.213.7.3")).await?;
+    let mut shop = service(&project, Some(nas.id)).await?;
+    let publishing = |ports: &str| format!("services:\n  web:\n    image: x\n    ports: ['{ports}']\n");
+    let free = async |on: u64| databases::free_port(Engine::MariaDb, Some(on)).await;
+
+    // Also the rest of a range, and a file that is only saved.
+    update!(shop {
+        compose: publishing("3305-3307:1-3")
+    })
+    .await?;
+    assert_eq!(free(nas.id).await?, 3308);
+    assert_eq!(free(vps.id).await?, 3306);
+
+    // What it was deployed with counts for as long as it runs.
+    create!(Deployment {
+        service: &shop,
+        server_id: shop.server_id,
+        action: "deploy",
+        status: "succeeded",
+        compose: Some(publishing("3306:1")),
+    })
+    .await?;
+    update!(shop {
+        compose: publishing("3307:1")
+    })
+    .await?;
+    assert_eq!(free(nas.id).await?, 3308);
 
     Ok(())
 }

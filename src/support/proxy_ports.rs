@@ -1,18 +1,30 @@
-//! Ports of a machine that its proxy listens on and those its services publish. One port has one
-//! holder: whoever was there first keeps it, running or not. Only a new name may already lead to the
-//! port of a service somebody stopped, for the one that replaces it.
+//! Who has a port of a machine, and whether a service may publish it or lead a name there. The Compose
+//! tab, the domain form and every deploy ask here.
 
-use std::collections::BTreeSet;
-use std::net::Ipv4Addr;
+use std::collections::{BTreeMap, BTreeSet, btree_map};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::ops::RangeInclusive;
 
-use hub_ops::Stack;
+use hub_ops::compose_ports::{PortPlace, Written, places};
 use hub_ops::proxy::{Bind, Protocol};
-
+use hub_ops::{Runtime, Stack, wireguard};
+use laravel::crypt::Encrypted;
+use laravel::db;
 use serde::Serialize;
 
-use crate::models::{Database, Deployment, Proxy, Server, Service, ServiceDomain, parse_env};
-use crate::support::proxies::{self, RawPort};
+use crate::models::{Database, Deployment, Project, Proxy, Server, Service, ServiceDomain, parse_env};
+use crate::support::databases::{self, Links};
+use crate::support::deploys::{self, Rest};
+use crate::support::{catalog, proxies};
+
+const WEB: [u16; 2] = [80, 443];
+const DNS: u16 = 53;
+
+/// Where the hub listens as it is installed.
+const HUB: (Ipv4Addr, u16) = (Ipv4Addr::LOCALHOST, 8000);
+
+/// The first port an engine without root may open, unless somebody changed that.
+const UNPRIVILEGED: u16 = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -38,293 +50,1192 @@ pub struct Finding {
     pub message: String,
 }
 
-const WEB: [u16; 2] = [80, 443];
-const DNS: u16 = 53;
+impl Finding {
+    /// About a port no Compose file publishes.
+    pub fn alone(severity: Severity, port: u16, message: impl Into<String>) -> Self {
+        Self {
+            severity,
+            service: None,
+            other: None,
+            line: None,
+            block_line: None,
+            port,
+            message: message.into(),
+        }
+    }
+
+    pub fn is_error(&self) -> bool {
+        self.severity == Severity::Error
+    }
+}
 
 /// Everything against the ports of `stack`, the Compose file `text` of `service`, in the order of the file.
-pub async fn findings(_service: &Service, _stack: &Stack, _text: &str) -> laravel::Result<Vec<Finding>> {
-    Ok(Vec::new())
+pub async fn findings(service: &Service, stack: &Stack, text: &str) -> laravel::Result<Vec<Finding>> {
+    if stack.services.iter().all(|part| part.ports.is_empty()) {
+        return Ok(Vec::new());
+    }
+
+    Ok(Machine::seen_by(service).await?.judge(stack, &places(text)))
 }
 
-/// Why a stack can't be deployed to a machine: one sentence for every port in the way, with what
-/// to write in its place. The proxy would keep the port, and a deploy that asked for it would only
-/// fail after the old containers were stopped.
-pub async fn refusals(stack: &Stack, server_id: Option<u64>) -> laravel::Result<Vec<String>> {
-    let Some(server) = Server::machine(server_id).await? else {
-        return Ok(Vec::new());
-    };
-    let Some(proxy) = Proxy::query().filter(Proxy::server_id.eq(server.id)).first().await? else {
-        return Ok(Vec::new());
-    };
-    let held = Held {
-        machine: &server.name,
-        wireguard: server.wireguard_ip(),
-        dns: proxy.dns,
-        raw: proxies::raw_ports(&proxy, &server).await?,
-    };
-
-    Ok(held.refuses(stack))
-}
-
-/// The raw ports the proxy of a machine holds where services publish theirs.
-pub async fn taken_by_proxy(server_id: Option<u64>) -> laravel::Result<Vec<u16>> {
-    let Some(server) = Server::machine(server_id).await? else {
-        return Ok(Vec::new());
-    };
-    let Some(proxy) = Proxy::query().filter(Proxy::server_id.eq(server.id)).first().await? else {
-        return Ok(Vec::new());
-    };
-    let services = Mapping::bind(None, server.wireguard_ip());
-
-    Ok(proxies::raw_ports(&proxy, &server)
+/// The errors among them: why `stack`, read from `service.compose`, can't be deployed to the service's
+/// machine.
+pub async fn refusals(service: &Service, stack: &Stack) -> laravel::Result<Vec<String>> {
+    Ok(findings(service, stack, &service.compose)
         .await?
         .into_iter()
-        .filter(|held| services.is_some_and(|services| overlap(held.bind, services)))
-        .map(|held| held.port)
+        .filter(Finding::is_error)
+        .map(|finding| finding.message)
         .collect())
 }
 
-/// Ports a service or database of a machine published when it was last deployed.
+/// What is against a name of `service` that leads to `port`. `edited` is the domain as it is now.
+pub async fn finding_for_name(
+    service: &Service,
+    port: u16,
+    protocol: Protocol,
+    edited: Option<&ServiceDomain>,
+) -> laravel::Result<Option<Finding>> {
+    let found = Machine::seen_by(service).await?.judge_name(port, protocol);
+    // Where it leads already is no reason to refuse a sign-in in front of it.
+    let stays = edited.is_some_and(|domain| domain.port == i64::from(port));
+
+    Ok(found.map(|finding| match stays {
+        true => Finding {
+            severity: Severity::Warning,
+            ..finding
+        },
+        false => finding,
+    }))
+}
+
+/// Who is about to listen on a machine without being a service of it.
+#[derive(Clone, Copy)]
+pub enum Listener<'a> {
+    /// The proxy, for a raw name of this service. `None` for an outside route.
+    Proxy(Option<&'a Service>),
+    /// A Garage the hub is about to install.
+    Garage,
+}
+
+/// What is against `listener` opening a port at `binds` of `server`.
+pub async fn finding_for_listener(
+    server: &Server,
+    listener: Listener<'_>,
+    protocol: Protocol,
+    port: u16,
+    binds: &[Bind],
+) -> laravel::Result<Option<Finding>> {
+    if binds.is_empty() {
+        return Ok(None);
+    }
+
+    Ok(Machine::seen_by_listener(server, listener)
+        .await?
+        .judge_listener(protocol, port, binds))
+}
+
+/// Every port of a machine that is taken or wished for: by its services, databases and names, by what
+/// the hub runs there, and in the saved files. For choosing a free one.
+pub async fn taken(server_id: Option<u64>) -> laravel::Result<BTreeSet<u16>> {
+    let site = Site::read(Server::machine(server_id).await?, server_id, None).await?;
+    let itself = site.itself.iter().chain(&site.hub).map(|held| held.claim);
+    let holders = site
+        .tenants
+        .iter()
+        .flat_map(|tenant| &tenant.claims)
+        .chain(site.databases.iter().map(|(_, claim)| claim))
+        .chain(site.names.iter().map(|name| &name.claim))
+        .chain(&site.garages)
+        .copied();
+
+    Ok(itself
+        .chain(holders)
+        .chain(site.wishes)
+        .flat_map(Claim::ports)
+        .collect())
+}
+
+/// The first port from `wanted` on that isn't among `taken`. `wanted` itself when none is left, for the
+/// engine to refuse.
+pub fn free_from(wanted: u16, taken: &BTreeSet<u16>) -> u16 {
+    (wanted..=u16::MAX).find(|port| !taken.contains(port)).unwrap_or(wanted)
+}
+
+/// Ports a service or a database of a machine holds on its WireGuard address.
 pub struct Published {
     pub by: String,
-    /// `None` for a database that stands alone.
-    pub service: Option<u64>,
-    /// The deploy that published them, by its id. A database that stands alone never yields its port.
-    pub since: u64,
-    /// Whether somebody stopped the service: nothing answers there until it is deployed again.
-    pub stopped: bool,
-    protocol: Protocol,
-    first: u16,
-    last: u16,
+    claim: Claim,
 }
 
 impl Published {
     pub fn holds(&self, protocol: Protocol, port: u16) -> bool {
-        self.protocol == protocol && (self.first..=self.last).contains(&port)
+        self.claim.protocol == wire(protocol) && self.claim.ports().contains(&port)
     }
 }
 
-/// What the machine's services and databases publish on its WireGuard address, whether they run
-/// right now or not: one that is stopped for a moment needs its port again.
+/// What the machine's services and databases hold on its WireGuard address, whether they run right now
+/// or not. A port that a stopped service has let go is not among them.
 pub async fn published_on_wireguard(server: &Server) -> laravel::Result<Vec<Published>> {
     let Some(address) = server.wireguard_ip() else {
         return Ok(Vec::new());
     };
-    let (services, databases) = (
-        Service::query(),
-        Database::query().filter(Database::service_id.is_null()),
-    );
-    let (services, databases) = match server.placement() {
-        Some(id) => (
-            services.filter(Service::server_id.eq(id)),
-            databases.filter(Database::server_id.eq(id)),
-        ),
-        None => (
-            services.filter(Service::server_id.is_null()),
-            databases.filter(Database::server_id.is_null()),
-        ),
-    };
+    let there = At::One(address.into());
+    let services = services_on(server.placement(), None).await?;
+    let (tenants, _) = tenants(&services, Some(address)).await?;
+    let of_services = tenants
+        .into_iter()
+        .flat_map(|tenant| tenant.claims.into_iter().map(move |claim| (tenant.name.clone(), claim)));
 
-    let mut published = Vec::new();
-    for service in services.get().await? {
-        let Some((since, stack)) = last_deployed(&service).await? else {
-            continue;
+    Ok(of_services
+        .chain(standalone_databases(server.placement(), there).await?)
+        .filter(|(_, claim)| claim.at.meets(there))
+        .map(|(by, claim)| Published { by, claim })
+        .collect())
+}
+
+/// HTTPS is TCP to whoever has the port.
+fn wire(protocol: Protocol) -> Protocol {
+    match protocol {
+        Protocol::Http => Protocol::Tcp,
+        raw => raw,
+    }
+}
+
+fn shown(protocol: Protocol, port: u16) -> String {
+    match protocol {
+        Protocol::Udp => format!("{port}/udp"),
+        _ => port.to_string(),
+    }
+}
+
+/// Where something listens on a machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum At {
+    Everywhere,
+    One(IpAddr),
+}
+
+impl At {
+    fn meets(self, other: Self) -> bool {
+        self == other || self == Self::Everywhere || other == Self::Everywhere
+    }
+}
+
+impl From<IpAddr> for At {
+    fn from(address: IpAddr) -> Self {
+        match address.is_unspecified() {
+            true => Self::Everywhere,
+            false => Self::One(address),
+        }
+    }
+}
+
+impl From<Bind> for At {
+    fn from(bind: Bind) -> Self {
+        match bind {
+            Bind::Everywhere => Self::Everywhere,
+            Bind::Address(address) => Self::One(address.into()),
+        }
+    }
+}
+
+/// Neighbouring ports at one place of a machine. The protocol is never `Http`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Claim {
+    protocol: Protocol,
+    at: At,
+    first: u16,
+    last: u16,
+}
+
+impl Claim {
+    fn one(protocol: Protocol, at: At, port: u16) -> Self {
+        Self {
+            protocol: wire(protocol),
+            at,
+            first: port,
+            last: port,
+        }
+    }
+
+    fn ports(self) -> RangeInclusive<u16> {
+        self.first..=self.last
+    }
+
+    /// The part of it that `other` is in the way of.
+    fn shared_with(self, other: &Self) -> Option<Self> {
+        let (first, last) = (self.first.max(other.first), self.last.min(other.last));
+        let meets = self.protocol == other.protocol && self.at.meets(other.at) && first <= last;
+
+        meets.then_some(Self { first, last, ..self })
+    }
+
+    fn meets(self, other: &Self) -> bool {
+        self.shared_with(other).is_some()
+    }
+
+    fn without(self, other: &Self) -> Vec<Self> {
+        let Some(shared) = self.shared_with(other) else {
+            return vec![self];
         };
-        for mapping in stack.services.iter().flat_map(|part| &part.ports) {
-            let Some(mapping) = Mapping::parse(mapping) else {
-                continue;
-            };
-            let there = Mapping::bind(mapping.address, Some(address)).is_some_and(|bind| bind.covers(address));
-            if let Some(protocol) = Protocol::parse(mapping.protocol).filter(|_| there) {
-                published.push(Published {
-                    by: service.name.clone(),
-                    service: Some(service.id),
-                    since,
-                    stopped: service.status == "stopped",
-                    protocol,
-                    first: mapping.first,
-                    last: mapping.last,
-                });
+        let below = (self.first < shared.first).then(|| Self {
+            last: shared.first - 1,
+            ..self
+        });
+        let above = (shared.last < self.last).then(|| Self {
+            first: shared.last + 1,
+            ..self
+        });
+
+        below.into_iter().chain(above).collect()
+    }
+}
+
+/// What `claims` leave of `of`.
+fn left_of(of: Vec<Claim>, claims: &[Claim]) -> Vec<Claim> {
+    claims.iter().fold(of, |left, claim| {
+        left.into_iter().flat_map(|part| part.without(claim)).collect()
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Holder {
+    Proxy,
+    Dns,
+    ProxyFor(String),
+    WireGuard,
+    Garage,
+    Hub,
+    Service {
+        name: String,
+        rest: Rest,
+        /// Its own names, each with where it leads. The hub's own one follows by itself.
+        names: Vec<(String, Claim)>,
+    },
+    Database(String),
+    Name {
+        hostname: String,
+        service: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+struct Held {
+    claim: Claim,
+    by: Holder,
+    /// Not for what the hub only takes to be so.
+    sure: bool,
+}
+
+impl Held {
+    fn sure(by: Holder, claim: Claim) -> Self {
+        Self { claim, by, sure: true }
+    }
+}
+
+/// A service of a machine that was deployed there.
+struct Tenant {
+    id: u64,
+    name: String,
+    rest: Rest,
+    /// Its last good deploy there, by its id.
+    since: u64,
+    /// What it holds.
+    claims: Vec<Claim>,
+    /// What each part of that deploy published.
+    ran: Vec<(String, Claim)>,
+}
+
+/// A name of a service, and where it leads on the service's machine.
+#[derive(Clone)]
+struct Name {
+    service_id: u64,
+    service: String,
+    hostname: String,
+    managed: bool,
+    claim: Claim,
+}
+
+/// All that is known of the ports of a machine, before it is asked who is asking.
+struct Site {
+    server: Option<Server>,
+    proxy: Option<Proxy>,
+    /// What the hub runs there: the proxy, its DNS server and WireGuard.
+    itself: Vec<Held>,
+    hub: Vec<Held>,
+    garages: Vec<Claim>,
+    /// Whoever comes first has a port that two of them published.
+    tenants: Vec<Tenant>,
+    databases: Vec<(String, Claim)>,
+    names: Vec<Name>,
+    /// What the saved files publish.
+    wishes: Vec<Claim>,
+}
+
+impl Site {
+    /// `asker` is taken as it is given: a restore asks for it on another machine than its row says.
+    async fn read(server: Option<Server>, placement: Option<u64>, asker: Option<&Service>) -> laravel::Result<Self> {
+        let address = server.as_ref().and_then(Server::wireguard_ip);
+        let place = address.map_or(At::Everywhere, |address| At::One(address.into()));
+        let services = services_on(placement, asker).await?;
+        let (tenants, wishes) = tenants(&services, address).await?;
+
+        let mut proxy = None;
+        let (mut itself, mut garages) = (Vec::new(), Vec::new());
+        if let Some(server) = &server {
+            proxy = Proxy::query().filter(Proxy::server_id.eq(server.id)).first().await?;
+            if let Some(proxy) = &proxy {
+                itself = held_by_proxy(proxy, server).await?;
+            }
+            if server.wg_gateway {
+                let claim = Claim::one(Protocol::Udp, At::Everywhere, wireguard::LISTEN_PORT);
+                itself.push(Held::sure(Holder::WireGuard, claim));
+            }
+            for (garage, on) in catalog::garages().await? {
+                let endpoint = url::Url::parse(&garage.endpoint).ok();
+                let port = endpoint.and_then(|url| url.port_or_known_default());
+                garages.extend(
+                    port.filter(|_| on.id == server.id)
+                        .map(|port| Claim::one(Protocol::Tcp, place, port)),
+                );
             }
         }
-    }
-    for database in databases.get().await? {
-        if let Some(port) = u16::try_from(database.port).ok().filter(|port| *port > 0) {
-            published.push(Published {
-                by: database.name,
-                service: None,
-                since: u64::MAX,
-                stopped: false,
-                protocol: Protocol::Tcp,
-                first: port,
-                last: port,
-            });
-        }
-    }
 
-    Ok(published)
-}
-
-/// Names of other services on the same machine that lead to a port `stack` publishes there: they open
-/// this service, without whatever stands in front of its own names.
-pub async fn names_led_here(stack: &Stack, service: &Service) -> laravel::Result<Vec<String>> {
-    let Some(server) = Server::machine(service.server_id).await? else {
-        return Ok(Vec::new());
-    };
-    let Some(address) = server.wireguard_ip() else {
-        return Ok(Vec::new());
-    };
-    let mappings: Vec<Mapping<'_>> = stack
-        .services
-        .iter()
-        .flat_map(|part| &part.ports)
-        .filter_map(|port| Mapping::parse(port))
-        .filter(|mapping| Mapping::bind(mapping.address, Some(address)).is_some_and(|bind| bind.covers(address)))
-        .collect();
-    if mappings.is_empty() {
-        return Ok(Vec::new());
-    }
-    let neighbours = Service::query().filter(Service::id.ne(service.id));
-    let neighbours = match service.server_id {
-        Some(id) => neighbours.filter(Service::server_id.eq(id)),
-        None => neighbours.filter(Service::server_id.is_null()),
-    };
-
-    let mut led = Vec::new();
-    for other in neighbours.get().await? {
-        let domains = ServiceDomain::query()
-            .filter(ServiceDomain::service_id.eq(other.id))
-            .order_by(ServiceDomain::hostname.asc())
-            .get()
-            .await?;
-        for domain in domains {
-            let protocol = if domain.protocol == "udp" { "udp" } else { "tcp" };
-            let leads_here = mappings.iter().any(|mapping| {
-                mapping.protocol == protocol
-                    && (i64::from(mapping.first)..=i64::from(mapping.last)).contains(&domain.port)
-            });
-            if leads_here {
-                led.push(format!(
-                    "{} of {} leads to port {} on {}, which {} publishes. Change that port, or the name opens {}.",
-                    domain.hostname, other.name, domain.port, server.name, service.name, service.name
-                ));
-            }
-        }
+        Ok(Self {
+            itself,
+            hub: match placement {
+                Some(_) => Vec::new(),
+                None => hub_itself(server.as_ref()),
+            },
+            garages,
+            tenants,
+            databases: standalone_databases(placement, place).await?,
+            names: match address {
+                Some(address) => names_of(&services, address).await?,
+                None => Vec::new(),
+            },
+            wishes,
+            proxy,
+            server,
+        })
     }
 
-    Ok(led)
-}
-
-/// The deploy that worked last and its stack. `None` for a service that never had one.
-async fn last_deployed(service: &Service) -> laravel::Result<Option<(u64, Stack)>> {
-    let last = Deployment::query()
-        .filter(Deployment::service_id.eq(service.id))
-        .filter(Deployment::action.eq("deploy"))
-        .filter(Deployment::status.eq("succeeded"))
-        .order_by(Deployment::id.desc())
-        .first()
-        .await?;
-    let Some(last) = last.filter(|last| last.server_id == service.server_id) else {
-        return Ok(None);
-    };
-    let stack = match &last.compose {
-        Some(compose) => {
-            let env = last.env.as_deref().map(String::as_str).unwrap_or_default();
-            Stack::parse(&service.app_name, compose, &parse_env(env))
-        }
-        None => service.stack(),
-    };
-
-    Ok(stack.ok().map(|stack| (last.id, stack)))
-}
-
-fn overlap(one: Bind, other: Bind) -> bool {
-    match (one, other) {
-        (Bind::Address(one), Bind::Address(other)) => one == other,
-        _ => true,
-    }
-}
-
-/// What the proxy of a machine listens on.
-struct Held<'a> {
-    machine: &'a str,
-    wireguard: Option<Ipv4Addr>,
-    dns: bool,
-    raw: Vec<RawPort>,
-}
-
-impl Held<'_> {
-    /// Who holds `port` where `mapping` would publish it.
-    fn holder(&self, mapping: &Mapping<'_>, port: u16) -> Option<String> {
-        let machine = self.machine;
-        if WEB.contains(&port) && mapping.protocol != "udp" {
-            return Some(format!("the proxy on {machine}"));
-        }
-        if port == DNS && self.dns && !mapping.is_loopback() {
-            return Some(format!("the DNS server on {machine}"));
-        }
-        let wanted = Mapping::bind(mapping.address, self.wireguard)?;
-
-        self.raw
+    /// Whether a service or a database has any of these ports.
+    fn is_published(&self, claim: &Claim) -> bool {
+        self.tenants
             .iter()
-            .find(|raw| raw.port == port && raw.protocol.slug() == mapping.protocol && overlap(raw.bind, wanted))
-            .map(|raw| format!("the proxy on {machine} for {}", raw.hostname))
+            .flat_map(|tenant| &tenant.claims)
+            .chain(self.databases.iter().map(|(_, claim)| claim))
+            .any(|held| held.meets(claim))
     }
 
-    fn refuses(&self, stack: &Stack) -> Vec<String> {
-        let raw = self.raw.iter().map(|raw| raw.port);
-        let ports: BTreeSet<u16> = WEB.into_iter().chain([DNS]).chain(raw).collect();
-        // What the stack publishes, and what it was told to write already.
-        let mut published: Vec<(String, RangeInclusive<u16>)> = stack
-            .services
-            .iter()
-            .flat_map(|service| &service.ports)
-            .filter_map(|port| Mapping::parse(port))
-            .map(|mapping| (mapping.protocol.to_owned(), mapping.first..=mapping.last))
-            .collect();
+    /// What of each service's ports is its own, once whoever comes before it has taken theirs.
+    fn settled(&self) -> Vec<(&Tenant, Vec<Claim>)> {
+        let mut before: Vec<Claim> = self.databases.iter().map(|(_, claim)| *claim).collect();
 
-        stack
-            .services
+        self.tenants
             .iter()
-            .flat_map(|service| service.ports.iter().map(move |port| (service, port)))
-            .filter_map(|(service, port)| Some((service, port, Mapping::parse(port)?)))
-            .flat_map(|(service, written, mapping)| {
-                ports
-                    .iter()
-                    .filter(|port| (mapping.first..=mapping.last).contains(port))
-                    .filter_map(|port| {
-                        let holder = self.holder(&mapping, *port)?;
-                        let advice = match mapping.first == mapping.last {
-                            true => {
-                                let free = self.beside(&mapping, *port, &published);
-                                published.push((mapping.protocol.to_owned(), free..=free));
-                                format!("Write {} under ports of {}.", mapping.on(free), service.name)
-                            }
-                            false => format!("Leave it out of {written} under ports of {}.", service.name),
-                        };
-                        Some(format!("Port {port} belongs to {holder}. {advice}"))
-                    })
-                    .collect::<Vec<_>>()
+            .map(|tenant| {
+                let own = left_of(tenant.claims.clone(), &before);
+                before.extend(&tenant.claims);
+                (tenant, own)
             })
             .collect()
     }
 
-    /// The first free port from 8080 on for 80, from 8443 on for 443, else next to the one taken.
-    fn beside(&self, mapping: &Mapping<'_>, port: u16, published: &[(String, RangeInclusive<u16>)]) -> u16 {
-        let first = match port {
+    /// The oldest name on each port that nobody publishes: it has the port.
+    fn first_names(&self) -> Vec<&Name> {
+        let mut first: Vec<&Name> = Vec::new();
+        for name in &self.names {
+            let is_wish = !name.managed && !self.is_published(&name.claim);
+            if is_wish && !first.iter().any(|older| older.claim == name.claim) {
+                first.push(name);
+            }
+        }
+
+        first
+    }
+}
+
+async fn held_by_proxy(proxy: &Proxy, server: &Server) -> laravel::Result<Vec<Held>> {
+    let mut held: Vec<Held> = WEB
+        .map(|port| Held::sure(Holder::Proxy, Claim::one(Protocol::Tcp, At::Everywhere, port)))
+        .into();
+    let answers_on = [server.wireguard_ip(), proxies::lan_side(proxy)];
+    for address in answers_on.into_iter().flatten().filter(|_| proxy.dns) {
+        for protocol in [Protocol::Tcp, Protocol::Udp] {
+            held.push(Held::sure(
+                Holder::Dns,
+                Claim::one(protocol, At::One(address.into()), DNS),
+            ));
+        }
+    }
+    for raw in proxies::raw_ports(proxy, server).await? {
+        let claim = Claim::one(raw.protocol, raw.bind.into(), raw.port);
+        held.push(Held::sure(Holder::ProxyFor(raw.hostname), claim));
+    }
+
+    Ok(held)
+}
+
+/// Where the hub listens on its own machine: as the last check read it, else as it is installed.
+fn hub_itself(server: Option<&Server>) -> Vec<Held> {
+    let listens = server
+        .and_then(Server::preflight_report)
+        .map(|report| report.hub_listens)
+        .unwrap_or_default();
+    let known: Vec<Held> = listens
+        .iter()
+        .filter_map(|at| at.parse::<SocketAddr>().ok())
+        .map(|at| Held::sure(Holder::Hub, Claim::one(Protocol::Tcp, at.ip().into(), at.port())))
+        .collect();
+    if !known.is_empty() {
+        return known;
+    }
+
+    let (address, port) = HUB;
+    vec![Held {
+        claim: Claim::one(Protocol::Tcp, At::One(address.into()), port),
+        by: Holder::Hub,
+        sure: false,
+    }]
+}
+
+async fn services_on(placement: Option<u64>, asker: Option<&Service>) -> laravel::Result<Vec<Service>> {
+    let there = match placement {
+        Some(id) => Service::query().filter(Service::server_id.eq(id)),
+        None => Service::query().filter(Service::server_id.is_null()),
+    };
+    let mut services = there.get().await?;
+    if let Some(asker) = asker
+        && services.iter().all(|service| service.id != asker.id)
+        && let Some(mut moving) = Service::find(asker.id).await?
+    {
+        moving.server_id = placement;
+        services.push(moving);
+    }
+
+    Ok(services)
+}
+
+/// What the owner calls each service: with its project where another one has the same name.
+async fn called() -> laravel::Result<BTreeMap<u64, String>> {
+    let services: Vec<(u64, String, u64)> = db::table("services").select(["id", "name", "project_id"]).get().await?;
+    let projects = Project::query().get().await?;
+
+    Ok(services
+        .iter()
+        .map(|(id, name, project_id)| {
+            let is_shared = services.iter().any(|(other, same, _)| other != id && same == name);
+            let project = projects.iter().find(|project| project.id == *project_id);
+            let called = match project.filter(|_| is_shared) {
+                Some(project) => format!("{name} in {}", project.name),
+                None => name.clone(),
+            };
+            (*id, called)
+        })
+        .collect())
+}
+
+/// The services that were deployed where they are, the one that has a contested port first, and what
+/// all the saved files publish. Every file is read as a deploy would read it: without the variables of
+/// its project's databases it may not be readable, and its service would seem to hold nothing.
+async fn tenants(services: &[Service], address: Option<Ipv4Addr>) -> laravel::Result<(Vec<Tenant>, Vec<Claim>)> {
+    let called = called().await?;
+    let mut links: BTreeMap<u64, Links> = BTreeMap::new();
+    let (mut tenants, mut wishes) = (Vec::new(), Vec::new());
+    for service in services {
+        let links = match links.entry(service.project_id) {
+            btree_map::Entry::Occupied(known) => known.into_mut(),
+            btree_map::Entry::Vacant(unknown) => unknown.insert(databases::links(service).await?),
+        };
+        let saved = links.stack(service).ok().map(|stack| published_in(&stack, address));
+        wishes.extend(saved.iter().flatten().map(|(_, claim)| *claim));
+
+        let Some(last) = last_deployed(service).await? else {
+            continue;
+        };
+        let ran = match &last.compose {
+            Some(compose) => {
+                let env = last.env.as_deref().map(String::as_str).unwrap_or_default();
+                let stack = links.stack_from(service, compose, parse_env(env)).ok();
+                stack.map(|stack| published_in(&stack, address))
+            }
+            // From before the hub kept it.
+            None => saved.clone(),
+        };
+        let Some(ran) = ran else {
+            continue;
+        };
+        let rest = deploys::rest_of(service).await?;
+        let held = ran.iter().map(|(_, claim)| *claim);
+        let claims = match saved.filter(|_| rest == Rest::Stopped) {
+            Some(saved) => held
+                .flat_map(|claim| {
+                    let kept = saved.iter().filter_map(move |(_, still)| claim.shared_with(still));
+                    kept.collect::<Vec<_>>()
+                })
+                .collect(),
+            None => held.collect(),
+        };
+        tenants.push(Tenant {
+            id: service.id,
+            name: called.get(&service.id).unwrap_or(&service.name).clone(),
+            rest,
+            since: last.id,
+            claims,
+            ran,
+        });
+    }
+    tenants.sort_by_key(|tenant| std::cmp::Reverse((tenant.rest, tenant.since)));
+
+    Ok((tenants, wishes))
+}
+
+/// What each part of a stack publishes. Where nothing is said about the address it is `address`.
+fn published_in(stack: &Stack, address: Option<Ipv4Addr>) -> Vec<(String, Claim)> {
+    stack
+        .services
+        .iter()
+        .flat_map(|part| part.ports.iter().map(move |port| (part, port)))
+        .filter_map(|(part, port)| Some((part.name.clone(), Mapping::parse(port)?.claim(address)?)))
+        .collect()
+}
+
+/// A deployment without its log, which is long.
+#[derive(db::FromRow)]
+struct LastDeploy {
+    id: u64,
+    compose: Option<String>,
+    env: Option<Encrypted<String>>,
+}
+
+/// The deploy that worked last on the machine the service is on.
+async fn last_deployed(service: &Service) -> laravel::Result<Option<LastDeploy>> {
+    let good = db::table("deployments")
+        .select(["id", "compose", "env"])
+        .filter(Deployment::service_id.eq(service.id))
+        .filter(Deployment::action.eq("deploy"))
+        .filter(Deployment::status.eq("succeeded"));
+    let there = match service.server_id {
+        Some(id) => good.filter(Deployment::server_id.eq(id)),
+        None => good.filter(Deployment::server_id.is_null()),
+    };
+
+    there.order_by(Deployment::id.desc()).first::<LastDeploy>().await
+}
+
+async fn standalone_databases(placement: Option<u64>, place: At) -> laravel::Result<Vec<(String, Claim)>> {
+    let alone = Database::query().filter(Database::service_id.is_null());
+    let there = match placement {
+        Some(id) => alone.filter(Database::server_id.eq(id)),
+        None => alone.filter(Database::server_id.is_null()),
+    };
+
+    Ok(there
+        .get()
+        .await?
+        .into_iter()
+        .filter_map(|database| {
+            let port = u16::try_from(database.port).ok().filter(|port| *port > 0)?;
+            Some((database.name, Claim::one(Protocol::Tcp, place, port)))
+        })
+        .collect())
+}
+
+/// Every name of these services, the oldest first.
+async fn names_of(services: &[Service], address: Ipv4Addr) -> laravel::Result<Vec<Name>> {
+    let called = called().await?;
+    let ids: Vec<u64> = services.iter().map(|service| service.id).collect();
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    Ok(ServiceDomain::query()
+        .filter(ServiceDomain::service_id.is_in(ids))
+        .order_by(ServiceDomain::id.asc())
+        .get()
+        .await?
+        .into_iter()
+        .filter_map(|domain| {
+            let service_id = domain.service_id?;
+            let protocol = Protocol::parse(&domain.protocol)?;
+            let port = u16::try_from(domain.port).ok()?;
+            Some(Name {
+                service_id,
+                service: called.get(&service_id).cloned().unwrap_or_default(),
+                hostname: domain.hostname,
+                managed: domain.managed,
+                claim: Claim::one(protocol, At::One(address.into()), port),
+            })
+        })
+        .collect())
+}
+
+/// Which ports need root on a machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Limit {
+    /// The engine opens none below it.
+    refused: u16,
+    /// It may not open those below it.
+    doubted: u16,
+    /// Whether "Check server" would settle the doubt.
+    check_tells: bool,
+}
+
+impl Limit {
+    const NONE: Self = Self {
+        refused: 0,
+        doubted: 0,
+        check_tells: false,
+    };
+
+    /// `read` is what the last check found, `pushed` whether the proxy's last push succeeded, if there
+    /// is a proxy, and `lowest` its lowest port, down to which `rizzy-wg ports` lets the engine go.
+    fn of(runtime: Runtime, read: Option<u16>, pushed: Option<bool>, lowest: u16) -> Self {
+        let (refused, doubted, check_tells) = match (runtime, pushed) {
+            // Its `rootlesskit` may have been allowed more, which no number shows.
+            (Runtime::Docker, _) => (0, read.unwrap_or(0), false),
+            (Runtime::Podman, Some(true)) => (read.unwrap_or(lowest).min(lowest), lowest, true),
+            (Runtime::Podman, Some(false)) => (0, read.unwrap_or(UNPRIVILEGED), false),
+            (Runtime::Podman, None) => (read.unwrap_or(0), read.unwrap_or(UNPRIVILEGED), true),
+        };
+
+        Self {
+            refused,
+            doubted,
+            check_tells,
+        }
+    }
+}
+
+/// The ports of one machine as whoever asks finds them.
+struct Machine {
+    /// "home", or "this machine" while the hub's own isn't among the servers.
+    name: String,
+    is_server: bool,
+    runtime: Runtime,
+    wireguard: Option<Ipv4Addr>,
+    /// In the order in which they are named: the first one is said.
+    held: Vec<Held>,
+    limit: Limit,
+    /// The asking service, and what its own last good deploy published there.
+    asker: String,
+    proven: Vec<(String, Claim)>,
+    rest: Option<Rest>,
+    /// Names of others that lead to ports the asking service holds.
+    led: Vec<Name>,
+    /// Where all names of others lead.
+    names: Vec<Claim>,
+}
+
+impl Machine {
+    async fn seen_by(service: &Service) -> laravel::Result<Self> {
+        let server = Server::machine(service.server_id).await?;
+        let site = Box::pin(Site::read(server, service.server_id, Some(service))).await?;
+
+        Ok(Self::of(site, Some(service), false))
+    }
+
+    async fn seen_by_listener(server: &Server, listener: Listener<'_>) -> laravel::Result<Self> {
+        let mut site = Box::pin(Site::read(Some(server.clone()), server.placement(), None)).await?;
+        let Listener::Proxy(service) = listener else {
+            return Ok(Self::of(site, None, false));
+        };
+        // Its own routes and what it may not open are the proxy's to say.
+        site.itself.clear();
+
+        Ok(Self {
+            limit: Limit::NONE,
+            ..Self::of(site, service, true)
+        })
+    }
+
+    /// With `is_listening`, what the asker publishes is as much in the way as a neighbour's, and only
+    /// its names aren't.
+    fn of(site: Site, asker: Option<&Service>, is_listening: bool) -> Self {
+        let id = asker.map(|service| service.id);
+        let is_asker = |tenant: &Tenant| Some(tenant.id) == id && !is_listening;
+        let settled = site.settled();
+        let own = settled.iter().find(|(tenant, _)| is_asker(tenant));
+
+        let garages = site.garages.iter().filter(|claim| {
+            let services = site.tenants.iter().flat_map(|tenant| &tenant.claims);
+            !services.into_iter().any(|held| held.meets(claim))
+        });
+        let services = settled
+            .iter()
+            .filter(|(tenant, _)| !is_asker(tenant))
+            .flat_map(|(tenant, claims)| {
+                let names = site
+                    .names
+                    .iter()
+                    .filter(|name| name.service_id == tenant.id && !name.managed);
+                let by = Holder::Service {
+                    name: tenant.name.clone(),
+                    rest: tenant.rest,
+                    names: names.map(|name| (name.hostname.clone(), name.claim)).collect(),
+                };
+                claims.iter().map(move |claim| Held::sure(by.clone(), *claim))
+            });
+        let databases = site
+            .databases
+            .iter()
+            .map(|(name, claim)| Held::sure(Holder::Database(name.clone()), *claim));
+        let first_names = site.first_names();
+        let names = first_names
+            .iter()
+            .filter(|name| Some(name.service_id) != id)
+            .map(|name| {
+                let by = Holder::Name {
+                    hostname: name.hostname.clone(),
+                    service: name.service.clone(),
+                };
+                Held::sure(by, name.claim)
+            });
+        let held = site
+            .itself
+            .iter()
+            .cloned()
+            .chain(garages.map(|claim| Held::sure(Holder::Garage, *claim)))
+            .chain(site.hub.iter().cloned())
+            .chain(services)
+            .chain(databases)
+            .chain(names)
+            .collect();
+
+        let of_others = || site.names.iter().filter(|name| Some(name.service_id) != id);
+        let led = of_others()
+            .filter(|name| own.is_some_and(|(_, claims)| claims.iter().any(|claim| claim.meets(&name.claim))));
+        let server = site.server.as_ref();
+        let runtime = server.map(Server::runtime_kind).unwrap_or_default();
+        let lowest = site.itself.iter().filter(|held| held.by != Holder::WireGuard);
+        let lowest = lowest.map(|held| held.claim.first).min().unwrap_or(WEB[0]);
+
+        Self {
+            name: server.map_or_else(|| "this machine".to_owned(), |server| server.name.clone()),
+            is_server: server.is_some(),
+            runtime,
+            wireguard: server.and_then(Server::wireguard_ip),
+            held,
+            limit: Limit::of(
+                runtime,
+                server
+                    .and_then(Server::preflight_report)
+                    .and_then(|report| report.port_start),
+                site.proxy.as_ref().map(|proxy| proxy.status == "running"),
+                lowest,
+            ),
+            asker: asker.map(|service| service.name.clone()).unwrap_or_default(),
+            proven: own.map(|(tenant, _)| tenant.ran.clone()).unwrap_or_default(),
+            rest: own.map(|(tenant, _)| tenant.rest),
+            led: led.cloned().collect(),
+            names: of_others().map(|name| name.claim).collect(),
+        }
+    }
+
+    /// With the lines, and the advice each entry can take, from `compose_ports::places`.
+    fn judge(&self, stack: &Stack, places: &BTreeMap<String, Vec<PortPlace>>) -> Vec<Finding> {
+        let entries = self.entries(stack, places);
+        let mut advised = Vec::new();
+        let mut findings = Vec::new();
+
+        for (index, entry) in entries.iter().enumerate() {
+            let finding = |severity, said: Said| Finding {
+                severity,
+                service: Some(entry.service.to_owned()),
+                other: said.other,
+                line: entry.place.map(|place| place.line),
+                block_line: entry.place.map(|place| place.block_line),
+                port: said.port,
+                message: said.message,
+            };
+            let said = |severity| self.against_entry(entry, &entries[..index], severity);
+
+            let errors = said(Severity::Error);
+            if !errors.is_empty() {
+                findings.extend(errors.into_iter().map(|mut error| {
+                    if let Some(advice) = self.advice(entry, error.port, &entries, &mut advised) {
+                        error.message = format!("{} {advice}", error.message);
+                    }
+                    finding(Severity::Error, error)
+                }));
+                continue;
+            }
+            let doubt = said(Severity::Warning).into_iter().next();
+            let warnings = doubt.into_iter().chain(self.names_led_to(entry));
+            findings.extend(warnings.map(|warning| finding(Severity::Warning, warning)));
+        }
+
+        findings
+    }
+
+    /// Nothing on a machine without a WireGuard address: no name leads there.
+    fn judge_name(&self, port: u16, protocol: Protocol) -> Option<Finding> {
+        let address = At::One(self.wireguard?.into());
+
+        self.judge_claims(&[Claim::one(protocol, address, port)])
+    }
+
+    fn judge_listener(&self, protocol: Protocol, port: u16, binds: &[Bind]) -> Option<Finding> {
+        let claims: Vec<Claim> = binds
+            .iter()
+            .map(|bind| Claim::one(protocol, (*bind).into(), port))
+            .collect();
+
+        self.judge_claims(&claims)
+    }
+
+    fn judge_claims(&self, claims: &[Claim]) -> Option<Finding> {
+        [Severity::Error, Severity::Warning].into_iter().find_map(|severity| {
+            claims.iter().find_map(|claim| {
+                let said = self.taken_from(claim, severity).into_iter().next();
+                let said = said.or_else(|| self.needs_root(claim, severity))?;
+                Some(Finding::alone(severity, said.port, said.message))
+            })
+        })
+    }
+
+    /// The published ports in the order a person reads them, not in the one the services start in.
+    fn entries<'a>(&self, stack: &'a Stack, places: &'a BTreeMap<String, Vec<PortPlace>>) -> Vec<Entry<'a>> {
+        let mut services: Vec<_> = stack
+            .services
+            .iter()
+            .map(|service| (service, places.get(&service.name).map_or(&[][..], Vec::as_slice)))
+            .collect();
+        services.sort_by_key(|(_, places)| places.first().map_or(usize::MAX, |place| place.line));
+
+        services
+            .into_iter()
+            .flat_map(|(service, places)| {
+                service.ports.iter().enumerate().filter_map(|(index, text)| {
+                    let mapping = Mapping::parse(text)?;
+                    Some(Entry {
+                        service: &service.name,
+                        text,
+                        claim: mapping.claim(self.wireguard)?,
+                        mapping,
+                        place: places.get(index),
+                    })
+                })
+            })
+            .collect()
+    }
+
+    /// Everything of this severity against an entry, by what is said first. `before` are the entries
+    /// above it.
+    fn against_entry(&self, entry: &Entry<'_>, before: &[Entry<'_>], severity: Severity) -> Vec<Said> {
+        let taken = self.taken_from(&entry.claim, severity);
+        if !taken.is_empty() {
+            return taken;
+        }
+        let twice = self.published_twice(entry, before, severity);
+        if !twice.is_empty() {
+            return twice;
+        }
+
+        self.needs_root(&entry.claim, severity).into_iter().collect()
+    }
+
+    /// Each holder of one of these ports once, with the first port it has.
+    fn taken_from(&self, claim: &Claim, severity: Severity) -> Vec<Said> {
+        let mut named: Vec<&Holder> = Vec::new();
+        let mut taken = Vec::new();
+        let in_the_way: Vec<&Held> = self.held.iter().filter(|held| held.claim.meets(claim)).collect();
+        if in_the_way.is_empty() {
+            return taken;
+        }
+
+        for port in claim.ports() {
+            let one = Claim::one(claim.protocol, claim.at, port);
+            let first = in_the_way
+                .iter()
+                .find(|held| held.claim.meets(&one) && self.severity_of(held, &one) == severity);
+            if let Some(held) = first.filter(|held| !named.contains(&&held.by)) {
+                named.push(&held.by);
+                taken.push(Said::new(port, self.sentence(held, &one)));
+            }
+        }
+
+        taken
+    }
+
+    fn severity_of(&self, held: &Held, wanted: &Claim) -> Severity {
+        let worked = match held.by {
+            Holder::Hub => self.is_proven(wanted),
+            // That database may never have started.
+            Holder::Database(_) => self.is_proven(wanted) && self.rest != Some(Rest::Stopped),
+            _ => false,
+        };
+
+        match worked || !held.sure {
+            true => Severity::Warning,
+            false => Severity::Error,
+        }
+    }
+
+    /// Whether the asking service's last good deploy published this port on the same address.
+    fn is_proven(&self, wanted: &Claim) -> bool {
+        self.proven
+            .iter()
+            .any(|(_, ran)| ran.at == wanted.at && ran.meets(wanted))
+    }
+
+    fn sentence(&self, held: &Held, wanted: &Claim) -> String {
+        let port = format!("Port {} on {}", shown(wanted.protocol, wanted.first), self.name);
+
+        match &held.by {
+            Holder::Proxy => format!("{port} belongs to the proxy."),
+            Holder::Dns => format!("{port} belongs to the DNS server."),
+            Holder::ProxyFor(hostname) => format!("{port} belongs to the proxy, for {hostname}."),
+            Holder::WireGuard => format!("{port} belongs to WireGuard."),
+            Holder::Garage => format!("{port} belongs to Garage."),
+            Holder::Hub if held.sure => format!("{port} belongs to Rizzy Hub."),
+            Holder::Hub => format!("{port} probably belongs to Rizzy Hub."),
+            Holder::Service { name, rest, names } => {
+                let there = format!("there{}", self.names_in_the_way(names, held, wanted));
+                let way_out = match rest {
+                    Rest::Runs => String::new(),
+                    Rest::Failed => format!(
+                        " {name} has failed: change it {there} and deploy, or stop {name}, then saving the change is enough."
+                    ),
+                    Rest::Stopped => {
+                        format!(" {name} is stopped and keeps the port until you change it {there} or delete {name}.")
+                    }
+                };
+                format!("{port} belongs to {name}.{way_out}")
+            }
+            Holder::Database(name) => format!("{port} belongs to the database {name}."),
+            Holder::Name { hostname, service } => {
+                format!("{port} belongs to {service}: its name {hostname} leads there.")
+            }
+        }
+    }
+
+    /// The names of a holder that keep the port for it once its file has let go of it.
+    fn names_in_the_way(&self, names: &[(String, Claim)], held: &Held, wanted: &Claim) -> String {
+        let mut hostnames: Vec<&str> = names
+            .iter()
+            .filter(|(_, leads_to)| leads_to.first == wanted.first && leads_to.meets(&held.claim))
+            .map(|(hostname, _)| hostname.as_str())
+            .collect();
+        hostnames.sort_unstable();
+        hostnames.dedup();
+
+        match hostnames[..] {
+            [] => String::new(),
+            [one] => format!(" and in its name {one}"),
+            [one, other] => format!(" and in its names {one} and {other}"),
+            _ => format!(" and in its {} names", hostnames.len()),
+        }
+    }
+
+    /// Each Compose service above that publishes a port of this entry too.
+    fn published_twice(&self, entry: &Entry<'_>, before: &[Entry<'_>], severity: Severity) -> Vec<Said> {
+        let mut twice: Vec<Said> = Vec::new();
+        for above in before {
+            let Some(shared) = entry.claim.shared_with(&above.claim) else {
+                continue;
+            };
+            let is_same = above.service == entry.service;
+            let other = (!is_same).then_some(above.service);
+            if twice.iter().any(|said| said.other.as_deref() == other) {
+                continue;
+            }
+            let clash = shared
+                .ports()
+                .find(|port| !is_same || !self.is_one_port(&above.mapping, &entry.mapping, *port));
+            let Some(port) = clash else {
+                continue;
+            };
+            let worked = !is_same && self.is_proven_twice(entry, above, port);
+            if worked != (severity == Severity::Warning) {
+                continue;
+            }
+            let shown = shown(shared.protocol, port);
+            twice.push(Said {
+                port,
+                message: match other {
+                    None => format!("Port {shown} is published twice by {}.", entry.service),
+                    Some(other) => format!("Port {shown} is published twice, by {other} and by {}.", entry.service),
+                },
+                other: other.map(str::to_owned),
+            });
+        }
+
+        twice
+    }
+
+    /// Whether two entries of one service publish a port as one: on IPv4 and on IPv6, which is how that
+    /// is written, or on the very same address, which Podman takes for a repetition and Docker refuses.
+    fn is_one_port(&self, one: &Mapping<'_>, other: &Mapping<'_>, port: u16) -> bool {
+        let (here, there) = (one.host_ip(self.wireguard), other.host_ip(self.wireguard));
+        let everywhere = |address: Option<IpAddr>| address.filter(IpAddr::is_unspecified);
+        let families = [here, there].map(|address| everywhere(address).map(|address| address.is_ipv4()));
+
+        one.behind(port).is_some()
+            && one.behind(port) == other.behind(port)
+            && (matches!(families, [Some(one), Some(other)] if one != other)
+                || (self.runtime == Runtime::Podman && here == there))
+    }
+
+    /// Whether the last good deploy had this port in two of its services as well: a job that has ended
+    /// gives it to the next one. Published once it proves nothing about two.
+    fn is_proven_twice(&self, one: &Entry<'_>, other: &Entry<'_>, port: u16) -> bool {
+        let publishers = |entry: &Entry<'_>| -> BTreeSet<&str> {
+            let wanted = Claim::one(entry.claim.protocol, entry.claim.at, port);
+            let ran = self.proven.iter();
+            ran.filter(|(_, ran)| ran.at == wanted.at && ran.meets(&wanted))
+                .map(|(service, _)| service.as_str())
+                .collect()
+        };
+        let (ones, others) = (publishers(one), publishers(other));
+
+        ones.iter().any(|one| others.iter().any(|other| one != other))
+    }
+
+    fn needs_root(&self, claim: &Claim, severity: Severity) -> Option<Said> {
+        let Limit {
+            refused,
+            doubted,
+            check_tells,
+        } = self.limit;
+        let engine = self.runtime.label();
+        let port = |port| format!("Port {} on {}", shown(claim.protocol, port), self.name);
+
+        if claim.first < refused {
+            let unproven = claim
+                .ports()
+                .take_while(|port| *port < refused)
+                .find(|port| !self.is_proven(&Claim::one(claim.protocol, claim.at, *port)));
+            if unproven.is_some() != (severity == Severity::Error) {
+                return None;
+            }
+            let first = unproven.unwrap_or(claim.first);
+            return Some(Said::new(
+                first,
+                format!(
+                    "{} needs root: {engine} there opens ports from {refused} up. \
+                     If you changed that limit, check the server again.",
+                    port(first)
+                ),
+            ));
+        }
+        if claim.first >= doubted || severity == Severity::Error {
+            return None;
+        }
+        let way_out = match (check_tells, self.is_server) {
+            (false, _) => "",
+            (true, true) => " Check the server, then the hub knows.",
+            (true, false) => " Add this machine under Servers, then the hub can check.",
+        };
+
+        Some(Said::new(
+            claim.first,
+            format!(
+                "{} may need root: {engine} usually opens ports from {doubted} up only.{way_out}",
+                port(claim.first)
+            ),
+        ))
+    }
+
+    /// Names of other services that lead to a port this one holds: they open it, without whatever stands
+    /// in front of its own names.
+    fn names_led_to(&self, entry: &Entry<'_>) -> Vec<Said> {
+        self.led
+            .iter()
+            .filter(|name| name.claim.meets(&entry.claim))
+            .map(|name| {
+                let (port, asker) = (name.claim.first, &self.asker);
+                Said::new(
+                    port,
+                    format!(
+                        "{} of {} leads to port {} on {}, which {asker} publishes. \
+                         Change that port, or the name opens {asker}.",
+                        name.hostname,
+                        name.service,
+                        shown(name.claim.protocol, port),
+                        self.name
+                    ),
+                )
+            })
+            .collect()
+    }
+
+    /// What to write in place of an entry whose `port` is refused.
+    fn advice(&self, entry: &Entry<'_>, port: u16, entries: &[Entry<'_>], advised: &mut Vec<Claim>) -> Option<String> {
+        let service = entry.service;
+        let written = entry.place.map_or(Written::Unknown, |place| place.written);
+        if entry.claim.first != entry.claim.last {
+            return Some(match written {
+                Written::Plain => format!("Leave it out of {} under ports of {service}.", entry.text),
+                _ => format!("Leave port {port} out of that range."),
+            });
+        }
+        let free = self.free_beside(&entry.claim, entries, advised)?;
+        advised.push(Claim::one(entry.claim.protocol, entry.claim.at, free));
+        let is_free = format!("Port {} is free", shown(entry.claim.protocol, free));
+
+        // A line with a variable is never written out: that would take the variable out of the file.
+        Some(match written {
+            Written::Plain => format!("Write {} under ports of {service}.", entry.mapping.on(free)),
+            Written::PortFromVariable => format!("{is_free}: change it in the environment."),
+            Written::OtherFromVariable => {
+                format!("{is_free}: write it in place of {port} under ports of {service}.")
+            }
+            Written::Unknown => format!("{is_free}."),
+        })
+    }
+
+    /// The first port nobody has, wants or was told to take, near the one that is refused.
+    fn free_beside(&self, refused: &Claim, entries: &[Entry<'_>], advised: &[Claim]) -> Option<u16> {
+        let from = match refused.first {
             80 => 8080,
             443 => 8443,
             DNS => 5353,
-            _ => port.saturating_add(1),
+            port if port < self.limit.doubted => port.checked_add(8000)?,
+            port => port.checked_add(1)?,
         };
-        let is_free = |port: &u16| {
-            self.holder(mapping, *port).is_none()
-                && !published
-                    .iter()
-                    .any(|(protocol, ports)| protocol == mapping.protocol && ports.contains(port))
-        };
+        let in_the_way: Vec<Claim> = self
+            .held
+            .iter()
+            .map(|held| held.claim)
+            .chain(entries.iter().map(|entry| entry.claim))
+            .chain(advised.iter().copied())
+            .chain(self.names.iter().copied())
+            .collect();
 
-        (first..=u16::MAX).find(is_free).unwrap_or(first)
+        (from.max(self.limit.doubted)..=u16::MAX).find(|port| {
+            let one = Claim::one(refused.protocol, refused.at, *port);
+            !in_the_way.iter().any(|claim| claim.meets(&one))
+        })
+    }
+}
+
+/// One line under `ports:` of a Compose service.
+struct Entry<'a> {
+    service: &'a str,
+    /// As the parser wrote it out.
+    text: &'a str,
+    mapping: Mapping<'a>,
+    claim: Claim,
+    place: Option<&'a PortPlace>,
+}
+
+struct Said {
+    port: u16,
+    other: Option<String>,
+    message: String,
+}
+
+impl Said {
+    fn new(port: u16, message: String) -> Self {
+        Self {
+            port,
+            other: None,
+            message,
+        }
     }
 }
 
@@ -334,123 +1245,199 @@ struct Mapping<'a> {
     first: u16,
     last: u16,
     container: &'a str,
-    protocol: &'a str,
+    protocol: String,
 }
 
 impl<'a> Mapping<'a> {
+    /// `None` where the engine picks the port, or refuses it before anything is stopped.
     fn parse(written: &'a str) -> Option<Self> {
         let (ports, protocol) = written.split_once('/').unwrap_or((written, "tcp"));
         let mut parts = ports.rsplitn(3, ':');
         let (container, host) = (parts.next()?, parts.next()?);
-        let (first, last) = host.split_once('-').unwrap_or((host, host));
+        let (first, last) = range(host)?;
 
         Some(Self {
             address: parts.next(),
-            first: first.parse().ok()?,
-            last: last.parse().ok()?,
+            first,
+            last,
             container,
-            protocol,
+            protocol: protocol.to_ascii_lowercase(),
         })
     }
 
-    fn is_loopback(&self) -> bool {
-        self.address
-            .is_some_and(|address| address.starts_with("127.") || address == "localhost" || address == "[::1]")
+    /// The address it names. Without one, services listen on the machine's WireGuard address.
+    fn host_ip(&self, wireguard: Option<Ipv4Addr>) -> Option<IpAddr> {
+        match self.address {
+            None => wireguard.map(IpAddr::V4),
+            Some(address) => address.trim_matches(['[', ']']).parse().ok(),
+        }
     }
 
-    /// Where a port with this address in front listens on a machine; `None` when it can't meet the
-    /// proxy there.
-    fn bind(address: Option<&str>, wireguard: Option<Ipv4Addr>) -> Option<Bind> {
-        match address {
-            None => Some(wireguard.map_or(Bind::Everywhere, Bind::Address)),
-            Some("0.0.0.0" | "[::]") => Some(Bind::Everywhere),
-            Some("localhost") => Some(Bind::Address(Ipv4Addr::LOCALHOST)),
-            Some(address) => address.parse().ok().map(Bind::Address),
+    /// `None` for what the hub doesn't judge, such as SCTP.
+    fn claim(&self, wireguard: Option<Ipv4Addr>) -> Option<Claim> {
+        let at = match (self.host_ip(wireguard), self.address) {
+            (Some(address), _) => address.into(),
+            (None, None) => At::Everywhere,
+            (None, Some(_)) => return None,
+        };
+        let protocol = match self.protocol.as_str() {
+            "tcp" => Protocol::Tcp,
+            "udp" => Protocol::Udp,
+            _ => return None,
+        };
+
+        Some(Claim {
+            protocol,
+            at,
+            first: self.first,
+            last: self.last,
+        })
+    }
+
+    /// The port in the container behind `port` of the machine.
+    fn behind(&self, port: u16) -> Option<u16> {
+        let (first, last) = range(self.container)?;
+
+        match first == last {
+            true => Some(first),
+            false => first.checked_add(port.checked_sub(self.first)?),
         }
     }
 
     /// The same mapping on another port of the machine.
     fn on(&self, port: u16) -> String {
         let address = self.address.map(|address| format!("{address}:")).unwrap_or_default();
-        let protocol = if self.protocol == "tcp" {
-            String::new()
-        } else {
-            format!("/{}", self.protocol)
+        let protocol = match self.protocol.as_str() {
+            "tcp" => String::new(),
+            other => format!("/{other}"),
         };
 
         format!("{address}{port}:{}{protocol}", self.container)
     }
 }
 
+/// `8080` or `8080-8090`. Not 0, for which the engine picks one, and not backwards.
+fn range(written: &str) -> Option<(u16, u16)> {
+    let (first, last) = written.split_once('-').unwrap_or((written, written));
+    let (first, last) = (first.parse().ok()?, last.parse().ok()?);
+
+    (0 < first && first <= last).then_some((first, last))
+}
+
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use super::*;
 
     const WIREGUARD: Ipv4Addr = Ipv4Addr::new(10, 213, 7, 2);
     const LAN: Ipv4Addr = Ipv4Addr::new(192, 168, 1, 5);
+    const ON_WIREGUARD: At = At::One(IpAddr::V4(WIREGUARD));
+    const ON_LAN: At = At::One(IpAddr::V4(LAN));
 
-    fn refused_with(port: &str, dns: bool) -> Vec<String> {
-        refused_beside(port, dns, Vec::new())
+    /// A server nobody has a port of, and a service that never ran there.
+    fn vps() -> Machine {
+        Machine {
+            name: "vps".into(),
+            is_server: true,
+            runtime: Runtime::Podman,
+            wireguard: Some(WIREGUARD),
+            held: Vec::new(),
+            limit: Limit::NONE,
+            asker: "Shop".into(),
+            proven: Vec::new(),
+            rest: None,
+            led: Vec::new(),
+            names: Vec::new(),
+        }
     }
 
-    fn refused_beside(port: &str, dns: bool, raw: Vec<RawPort>) -> Vec<String> {
-        let yaml = format!("services:\n  web:\n    image: x\n    ports: ['{port}']\n");
-        let held = Held {
-            machine: "vps",
-            wireguard: Some(WIREGUARD),
-            dns,
-            raw,
-        };
+    fn tcp(at: At, port: u16) -> Claim {
+        Claim::one(Protocol::Tcp, at, port)
+    }
 
-        held.refuses(&Stack::parse("x", &yaml, &BTreeMap::new()).unwrap())
+    fn with_proxy(more: Vec<Held>) -> Machine {
+        let web = WEB.map(|port| Held::sure(Holder::Proxy, tcp(At::Everywhere, port)));
+
+        Machine {
+            held: web.into_iter().chain(more).collect(),
+            ..vps()
+        }
+    }
+
+    fn dns() -> Vec<Held> {
+        [Protocol::Tcp, Protocol::Udp]
+            .map(|protocol| Held::sure(Holder::Dns, Claim::one(protocol, ON_WIREGUARD, DNS)))
+            .into()
+    }
+
+    fn blog(rest: Rest, claim: Claim) -> Held {
+        let by = Holder::Service {
+            name: "Blog".into(),
+            rest,
+            names: Vec::new(),
+        };
+        Held::sure(by, claim)
+    }
+
+    fn judged(machine: &Machine, yaml: &str) -> Vec<Finding> {
+        let stack = Stack::parse("x", yaml, &BTreeMap::new()).unwrap();
+        machine.judge(&stack, &places(yaml))
+    }
+
+    /// What is said of these ports of a service `web`.
+    fn said(machine: &Machine, ports: &[&str]) -> Vec<String> {
+        let messages = judged(machine, &web(ports)).into_iter().map(|finding| finding.message);
+        messages.collect()
+    }
+
+    fn web(ports: &[&str]) -> String {
+        let ports: String = ports.iter().map(|port| format!("      - '{port}'\n")).collect();
+        format!("services:\n  web:\n    image: x\n    ports:\n{ports}")
+    }
+
+    fn severities(findings: &[Finding]) -> Vec<Severity> {
+        findings.iter().map(|finding| finding.severity).collect()
     }
 
     #[test]
     fn a_raw_port_is_taken_where_the_proxy_listens_on_it() {
-        let raw = |bind| {
-            vec![RawPort {
-                protocol: Protocol::Tcp,
-                port: 5432,
-                bind,
-                hostname: "db.lan".into(),
-            }]
-        };
-        let refusal = "Port 5432 belongs to the proxy on vps for db.lan. Write 5433:5432 under ports of web.";
-        for bind in [Bind::Everywhere, Bind::Address(WIREGUARD)] {
-            assert_eq!(refused_beside("5432:5432", false, raw(bind)), [refusal]);
+        let raw = |at| with_proxy(vec![Held::sure(Holder::ProxyFor("db.lan".into()), tcp(at, 5432))]);
+        let refusal = "Port 5432 on vps belongs to the proxy, for db.lan. Write 5433:5432 under ports of web.";
+        for at in [At::Everywhere, ON_WIREGUARD] {
+            assert_eq!(said(&raw(at), &["5432:5432"]), [refusal]);
         }
         // Services listen on the WireGuard address unless they say otherwise.
-        assert!(refused_beside("5432:5432", false, raw(Bind::Address(LAN))).is_empty());
-        assert!(refused_beside("5432:5432/udp", false, raw(Bind::Everywhere)).is_empty());
+        assert!(said(&raw(ON_LAN), &["5432:5432"]).is_empty());
+        assert!(said(&raw(At::Everywhere), &["5432:5432/udp"]).is_empty());
         for clash in ["0.0.0.0:5432:5432", "192.168.1.5:5432:5432"] {
-            assert_eq!(refused_beside(clash, false, raw(Bind::Address(LAN))).len(), 1);
+            assert_eq!(said(&raw(ON_LAN), &[clash]).len(), 1);
         }
     }
 
     #[test]
     fn a_port_of_the_proxy_is_refused_with_the_line_to_write() {
-        for (port, line) in [
-            ("80", "8080:80"),
-            ("80:3000", "8080:3000"),
-            ("443:443", "8443:443"),
-            ("0.0.0.0:80:80/tcp", "0.0.0.0:8080:80"),
+        let machine = with_proxy(dns());
+        for (port, number, line) in [
+            ("80", 80, "8080:80"),
+            ("80:3000", 80, "8080:3000"),
+            ("443:443", 443, "8443:443"),
+            ("0.0.0.0:80:80/tcp", 80, "0.0.0.0:8080:80"),
+            ("80:80/TCP", 80, "8080:80"),
+            ("127.0.0.1:80:80", 80, "127.0.0.1:8080:80"),
+            ("[fd00::5]:80:80", 80, "[fd00::5]:8080:80"),
         ] {
-            let number = if port.contains("443") { 443 } else { 80 };
             assert_eq!(
-                refused_with(port, false),
+                said(&machine, &[port]),
                 [format!(
-                    "Port {number} belongs to the proxy on vps. Write {line} under ports of web."
+                    "Port {number} on vps belongs to the proxy. Write {line} under ports of web."
                 )]
             );
         }
         assert_eq!(
-            refused_with("79-81:79-81", false),
-            ["Port 80 belongs to the proxy on vps. Leave it out of 79-81:79-81 under ports of web."]
+            said(&machine, &["79-81:79-81"]),
+            ["Port 80 on vps belongs to the proxy. Leave it out of 79-81:79-81 under ports of web."]
         );
-        for free in ["8080:80", "443:443/udp", "127.0.0.1::80"] {
-            assert!(refused_with(free, true).is_empty(), "{free}");
+        for free in ["8080:80", "443:443/udp", "127.0.0.1::80", "80:80/sctp"] {
+            assert!(said(&machine, &[free]).is_empty(), "{free}");
         }
     }
 
@@ -460,20 +1447,11 @@ mod tests {
             let yaml = format!(
                 "services:\n  web:\n    image: x\n    ports: [{ports}]\n  api:\n    image: x\n    ports: [{api}]\n"
             );
-            let held = Held {
-                machine: "vps",
-                wireguard: Some(WIREGUARD),
-                dns: true,
-                raw: vec![RawPort {
-                    protocol: Protocol::Tcp,
-                    port: 8443,
-                    bind: Bind::Everywhere,
-                    hostname: "db.lan".into(),
-                }],
-            };
-            let refusals = held.refuses(&Stack::parse("x", &yaml, &BTreeMap::new()).unwrap());
-            let lines = refusals.iter().map(|refusal| {
-                let (_, line) = refusal.split_once("Write ").expect("a line to write");
+            let raw = Held::sure(Holder::ProxyFor("db.lan".into()), tcp(At::Everywhere, 8443));
+            let machine = with_proxy(dns().into_iter().chain([raw]).collect());
+            let findings = judged(&machine, &yaml);
+            let lines = findings.iter().map(|finding| {
+                let (_, line) = finding.message.split_once("Write ").expect("a line to write");
                 line.split_once(" under").expect("where to write it").0.to_owned()
             });
             lines.collect::<Vec<_>>()
@@ -487,11 +1465,389 @@ mod tests {
 
     #[test]
     fn the_dns_port_is_only_taken_where_dns_is_on() {
+        let machine = with_proxy(dns());
+        for port in ["53/udp", "53:53/UDP"] {
+            assert_eq!(
+                said(&machine, &[port]),
+                ["Port 53/udp on vps belongs to the DNS server. Write 5353:53/udp under ports of web."]
+            );
+        }
+        assert!(said(&with_proxy(Vec::new()), &["53/udp"]).is_empty());
+        // It listens on the addresses it has and no other.
+        for free in ["127.0.0.1:53:53", "192.168.9.9:53:53", "[fd00::5]:53:53"] {
+            assert!(said(&machine, &[free]).is_empty(), "{free}");
+        }
+        assert_eq!(said(&machine, &["0.0.0.0:53:53"]).len(), 1);
+    }
+
+    #[test]
+    fn a_port_meets_another_only_on_the_same_address_and_protocol() {
+        let claim = |port: &str| Mapping::parse(port).unwrap().claim(Some(WIREGUARD)).unwrap();
+        for (one, other, meets) in [
+            ("8080:80", "10.213.7.2:8080:3000/TCP", true),
+            ("8080:80", "8080:80/udp", false),
+            ("8080:80", "0.0.0.0:8080:80", true),
+            ("8080:80", "[::]:8080:80", true),
+            ("8080:80", "127.0.0.1:8080:80", false),
+            ("127.0.0.1:8080:80", "0.0.0.0:8080:80", true),
+            ("192.168.1.5:8080:80", "8080:80", false),
+            ("192.168.1.5:8080:80", "192.168.1.5:8080:81", true),
+            ("[::1]:8080:80", "[::1]:8080:80", true),
+            ("[::1]:8080:80", "[fd00::5]:8080:80", false),
+            ("[fd00::5]:8080:80", "0.0.0.0:8080:80", true),
+            ("9000-9002:1-3", "9002:80", true),
+            ("9000-9002:1-3", "9003:80", false),
+        ] {
+            assert_eq!(claim(one).meets(&claim(other)), meets, "{one} and {other}");
+            assert_eq!(claim(other).meets(&claim(one)), meets, "{other} and {one}");
+        }
+
+        // Without a WireGuard address a service listens everywhere.
+        let bare = Mapping::parse("8080:80").unwrap().claim(None).unwrap();
+        assert!(bare.meets(&claim("127.0.0.1:8080:80")));
+    }
+
+    #[test]
+    fn a_range_names_each_holder_once() {
+        let machine = with_proxy(vec![
+            blog(Rest::Runs, tcp(ON_WIREGUARD, 81)),
+            blog(Rest::Runs, tcp(ON_WIREGUARD, 83)),
+            Held::sure(Holder::Database("main".into()), tcp(ON_WIREGUARD, 82)),
+        ]);
+
         assert_eq!(
-            refused_with("53/udp", true),
-            ["Port 53 belongs to the DNS server on vps. Write 5353:53/udp under ports of web."]
+            said(&machine, &["80-443:80-443"]),
+            [
+                "Port 80 on vps belongs to the proxy. Leave it out of 80-443:80-443 under ports of web.",
+                "Port 81 on vps belongs to Blog. Leave it out of 80-443:80-443 under ports of web.",
+                "Port 82 on vps belongs to the database main. Leave it out of 80-443:80-443 under ports of web.",
+            ]
         );
-        assert!(refused_with("53/udp", false).is_empty());
-        assert!(refused_with("127.0.0.1:53:53", true).is_empty());
+        assert!(said(&machine, &["84-442:84-442"]).is_empty());
+    }
+
+    #[test]
+    fn a_port_the_engine_picks_is_never_judged() {
+        let machine = Machine {
+            limit: Limit::of(Runtime::Podman, Some(UNPRIVILEGED), None, WEB[0]),
+            ..with_proxy(Vec::new())
+        };
+        for port in ["127.0.0.1::81", "0:80", "443-80:443-80", "80:80/sctp"] {
+            assert!(said(&machine, &[port]).is_empty(), "{port}");
+        }
+        assert!(judged(&machine, "services: {web: {image: x, ports: [{target: 80}]}}").is_empty());
+        for port in ["80", "79-80:79-80"] {
+            assert_eq!(said(&machine, &[port]).len(), 1, "{port}");
+        }
+    }
+
+    #[test]
+    fn what_needs_root_depends_on_the_machine() {
+        let (podman, docker) = (Runtime::Podman, Runtime::Docker);
+        let limits = |runtime, read, pushed, lowest| {
+            let limit = Limit::of(runtime, read, pushed, lowest);
+            (limit.refused, limit.doubted)
+        };
+        // With a proxy, whatever an older check read.
+        for read in [None, Some(80), Some(1024)] {
+            assert_eq!(limits(podman, read, Some(true), 80), (80, 80));
+            assert_eq!(limits(podman, read, Some(true), 25), (25.min(read.unwrap_or(25)), 25));
+        }
+        assert_eq!(limits(podman, Some(53), Some(true), 80), (53, 80));
+        assert_eq!(limits(podman, None, Some(false), 80), (0, 1024));
+        assert_eq!(limits(podman, Some(80), Some(false), 80), (0, 80));
+        assert_eq!(limits(podman, Some(1024), None, 80), (1024, 1024));
+        assert_eq!(limits(podman, Some(0), None, 80), (0, 0));
+        assert_eq!(limits(podman, None, None, 80), (0, 1024));
+        assert_eq!(limits(docker, Some(1024), None, 80), (0, 1024));
+        assert_eq!(limits(docker, Some(0), None, 80), (0, 0));
+        assert_eq!(limits(docker, None, None, 80), (0, 0));
+
+        let on = |runtime, read, pushed| Machine {
+            runtime,
+            limit: Limit::of(runtime, read, pushed, 80),
+            ..vps()
+        };
+        assert_eq!(
+            said(&on(podman, None, Some(true)), &["25:25", "500:500"]),
+            [
+                "Port 25 on vps needs root: Podman there opens ports from 80 up. If you changed that limit, \
+                 check the server again. Write 8025:25 under ports of web."
+            ]
+        );
+        assert_eq!(
+            said(&on(podman, None, None), &["500:500/udp", "1024:1024"]),
+            [
+                "Port 500/udp on vps may need root: Podman usually opens ports from 1024 up only. \
+                 Check the server, then the hub knows."
+            ]
+        );
+        assert_eq!(
+            said(&on(docker, Some(1024), None), &["500:500"]),
+            ["Port 500 on vps may need root: Docker usually opens ports from 1024 up only."]
+        );
+        assert_eq!(
+            said(&on(podman, Some(1024), Some(false)), &["500:500"]),
+            ["Port 500 on vps may need root: Podman usually opens ports from 1024 up only."]
+        );
+        // Between what the check read and what the proxy needs.
+        let between = judged(&on(podman, Some(60), Some(true)), &web(&["70:70", "59:59"]));
+        assert_eq!(severities(&between), [Severity::Warning, Severity::Error]);
+        let unknown = Machine {
+            name: "this machine".into(),
+            is_server: false,
+            ..on(podman, None, None)
+        };
+        assert_eq!(
+            said(&unknown, &["500:500"]),
+            [
+                "Port 500 on this machine may need root: Podman usually opens ports from 1024 up only. \
+                 Add this machine under Servers, then the hub can check."
+            ]
+        );
+    }
+
+    #[test]
+    fn a_port_twice_in_a_file_is_said_at_the_second_one() {
+        let yaml = "services:\n  web:\n    image: x\n    depends_on: [api]\n    ports: ['8080:80']\n  api:\n    image: x\n    ports:\n      - '9000:1'\n      - '8080:3000'\n";
+        let findings = judged(&vps(), yaml);
+        assert_eq!(
+            findings,
+            [Finding {
+                severity: Severity::Error,
+                service: Some("api".into()),
+                other: Some("web".into()),
+                line: Some(10),
+                block_line: Some(5),
+                port: 8080,
+                message: "Port 8080 is published twice, by web and by api. Write 8081:3000 under ports of api.".into(),
+            }]
+        );
+
+        let docker = Machine {
+            runtime: Runtime::Docker,
+            ..vps()
+        };
+        let twice = "Port 8080 is published twice by web. Write 8081:80 under ports of web.";
+        // One port on IPv4 and IPv6 is written like this.
+        let both = ["0.0.0.0:8080:80", "[::]:8080:80"];
+        assert!(said(&vps(), &both).is_empty() && said(&docker, &both).is_empty());
+        assert_eq!(
+            said(&vps(), &["0.0.0.0:8080:80", "[::]:8080:81"]),
+            ["Port 8080 is published twice by web. Write [::]:8081:81 under ports of web."]
+        );
+        for repeated in [["8080:80", "8080:80"], ["8079-8081:79-81", "8080:80"]] {
+            assert!(said(&vps(), &repeated).is_empty(), "{repeated:?}");
+            assert_eq!(said(&docker, &repeated).len(), 1, "{repeated:?}");
+        }
+        assert_eq!(said(&docker, &["8080:80", "8080:80"]), [twice]);
+        assert_eq!(
+            said(&vps(), &["8080:81", "8080:80"]),
+            [twice],
+            "two ports in the container"
+        );
+        assert_eq!(said(&vps(), &["0.0.0.0:8080:80", "8080:80"]), [twice]);
+        assert!(said(&docker, &["8080:80", "8080:80/udp", "127.0.0.1:8080:80"]).is_empty());
+    }
+
+    #[test]
+    fn what_a_good_deploy_proved_is_not_refused() {
+        let held = vec![
+            Held::sure(Holder::Hub, tcp(At::Everywhere, 8000)),
+            Held::sure(Holder::Database("main".into()), tcp(ON_WIREGUARD, 5432)),
+            blog(Rest::Runs, tcp(ON_WIREGUARD, 9000)),
+        ];
+        let ports = ["8000:80", "5432:5432", "500:500", "9000:9000"];
+        let machine = |ran: &[(&str, &str)], rest| Machine {
+            limit: Limit::of(Runtime::Podman, Some(UNPRIVILEGED), None, 80),
+            proven: ran
+                .iter()
+                .map(|(service, port)| {
+                    let claim = Mapping::parse(port).unwrap().claim(Some(WIREGUARD)).unwrap();
+                    ((*service).to_owned(), claim)
+                })
+                .collect(),
+            rest: Some(rest),
+            ..with_proxy(held.clone())
+        };
+        let of = |machine: &Machine| severities(&judged(machine, &web(&ports)));
+        let (error, warning) = (Severity::Error, Severity::Warning);
+
+        assert_eq!(of(&machine(&[], Rest::Runs)), [error; 4]);
+        let ran = ports.map(|port| ("web", port));
+        assert_eq!(of(&machine(&ran, Rest::Runs)), [warning, warning, warning, error]);
+        // The database may have been made while it was stopped.
+        assert_eq!(of(&machine(&ran, Rest::Stopped)), [warning, error, warning, error]);
+        // Somewhere else it proved nothing.
+        let elsewhere = [("web", "127.0.0.1:5432:5432"), ("web", "127.0.0.1:500:500")];
+        assert_eq!(of(&machine(&elsewhere, Rest::Runs)), [error; 4]);
+        assert_eq!(
+            machine(&ran, Rest::Runs)
+                .judge_name(5432, Protocol::Tcp)
+                .unwrap()
+                .severity,
+            warning
+        );
+
+        let pair = "services:\n  web: {image: x, ports: ['7000:1']}\n  job: {image: x, ports: ['7000:2']}\n";
+        let twice = |ran: &[(&str, &str)]| severities(&judged(&machine(ran, Rest::Runs), pair));
+        assert_eq!(twice(&[("web", "7000:1")]), [error], "one says nothing about two");
+        assert_eq!(twice(&[("web", "7000:1"), ("web", "7000:2")]), [error]);
+        assert_eq!(twice(&[("web", "7000:1"), ("job", "7000:2")]), [warning]);
+    }
+
+    #[test]
+    fn a_warning_hides_no_error_and_no_foreign_name() {
+        let proven = Machine {
+            held: vec![Held::sure(Holder::Database("main".into()), tcp(ON_WIREGUARD, 5432))],
+            proven: vec![("web".into(), tcp(ON_WIREGUARD, 5432))],
+            rest: Some(Rest::Runs),
+            ..vps()
+        };
+        assert_eq!(
+            said(&proven, &["5432:1", "5432:2"]),
+            [
+                "Port 5432 on vps belongs to the database main.",
+                "Port 5432 is published twice by web. Write 5433:2 under ports of web.",
+            ]
+        );
+
+        let name = |hostname: &str| Name {
+            service_id: 2,
+            service: "Notes".into(),
+            hostname: hostname.into(),
+            managed: false,
+            claim: tcp(ON_WIREGUARD, 500),
+        };
+        let led = Machine {
+            limit: Limit::of(Runtime::Podman, None, None, 80),
+            led: vec![name("late.lan"), name("old.lan")],
+            ..vps()
+        };
+        let leads = |hostname: &str| {
+            format!(
+                "{hostname} of Notes leads to port 500 on vps, which Shop publishes. \
+                 Change that port, or the name opens Shop."
+            )
+        };
+        assert_eq!(
+            said(&led, &["500:80"]),
+            [
+                "Port 500 on vps may need root: Podman usually opens ports from 1024 up only. \
+                 Check the server, then the hub knows."
+                    .to_owned(),
+                leads("late.lan"),
+                leads("old.lan"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_line_with_a_variable_is_not_written_out_in_the_advice() {
+        let said = |port: &str| {
+            let yaml = format!("services:\n  web:\n    image: x\n    ports: {port}\n");
+            let env = BTreeMap::from([
+                ("PORT".to_owned(), "80".to_owned()),
+                ("IP".to_owned(), "10.213.7.2".to_owned()),
+            ]);
+            let stack = Stack::parse("x", &yaml, &env).unwrap();
+            let findings = with_proxy(Vec::new()).judge(&stack, &places(&yaml));
+            let (_, advice) = findings[0].message.split_once("the proxy. ").unwrap();
+            advice.to_owned()
+        };
+
+        assert_eq!(
+            said("['${PORT}:3000']"),
+            "Port 8080 is free: change it in the environment."
+        );
+        assert_eq!(
+            said("['${IP}:80:3000']"),
+            "Port 8080 is free: write it in place of 80 under ports of web."
+        );
+        assert_eq!(said("['${PORT}-90:80-90']"), "Leave port 80 out of that range.");
+        assert_eq!(said("[&page '80:3000']"), "Port 8080 is free.");
+        assert_eq!(said("['80:3000']"), "Write 8080:3000 under ports of web.");
+    }
+
+    #[test]
+    fn the_advised_port_is_free_by_every_rule() {
+        let machine = Machine {
+            limit: Limit::of(Runtime::Podman, Some(UNPRIVILEGED), None, 80),
+            names: vec![tcp(ON_WIREGUARD, 9004)],
+            ..with_proxy(vec![
+                blog(Rest::Runs, tcp(ON_WIREGUARD, 9000)),
+                blog(Rest::Stopped, tcp(ON_WIREGUARD, 9001)),
+                Held::sure(Holder::Database("main".into()), tcp(ON_WIREGUARD, 9003)),
+                blog(Rest::Runs, tcp(ON_WIREGUARD, 65535)),
+                blog(Rest::Runs, tcp(ON_WIREGUARD, 1000)),
+            ])
+        };
+        assert_eq!(
+            said(&machine, &["9000:80", "9002:80"]),
+            ["Port 9000 on vps belongs to Blog. Write 9005:80 under ports of web."]
+        );
+        // One above it would need root as well.
+        assert_eq!(
+            said(&machine, &["1000:80"]),
+            ["Port 1000 on vps belongs to Blog. Write 9002:80 under ports of web."]
+        );
+        assert_eq!(
+            said(&machine, &["65535:80"]),
+            ["Port 65535 on vps belongs to Blog."],
+            "there is none above"
+        );
+    }
+
+    #[test]
+    fn a_holder_says_how_its_port_becomes_free() {
+        let port = tcp(ON_WIREGUARD, 8080);
+        let said = |rest, names: &[&str], port: Claim| {
+            let names = names.iter().map(|name| ((*name).to_owned(), port)).collect();
+            let by = Holder::Service {
+                name: "Blog".into(),
+                rest,
+                names,
+            };
+            let machine = Machine {
+                held: vec![Held::sure(by, port)],
+                ..vps()
+            };
+            machine.judge_name(8080, Protocol::Http).unwrap().message
+        };
+
+        assert_eq!(
+            said(Rest::Runs, &["blog.lan"], port),
+            "Port 8080 on vps belongs to Blog."
+        );
+        assert_eq!(
+            said(Rest::Failed, &[], port),
+            "Port 8080 on vps belongs to Blog. Blog has failed: change it there and deploy, or stop Blog, \
+             then saving the change is enough."
+        );
+        assert_eq!(
+            said(Rest::Failed, &["blog.lan"], port),
+            "Port 8080 on vps belongs to Blog. Blog has failed: change it there and in its name blog.lan and \
+             deploy, or stop Blog, then saving the change is enough."
+        );
+        for (names, there) in [
+            (&[][..], "there"),
+            (&["blog.lan"], "there and in its name blog.lan"),
+            (&["www.lan", "blog.lan"], "there and in its names blog.lan and www.lan"),
+            (&["a.lan", "b.lan", "c.lan"], "there and in its 3 names"),
+        ] {
+            assert_eq!(
+                said(Rest::Stopped, names, port),
+                format!(
+                    "Port 8080 on vps belongs to Blog. Blog is stopped and keeps the port until you change it \
+                     {there} or delete Blog."
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn a_free_port_is_looked_for_up_to_the_last_one() {
+        assert_eq!(free_from(8080, &BTreeSet::from([8080, 8081, 8083])), 8082);
+        assert_eq!(free_from(65534, &BTreeSet::from([65534, 65535])), 65534);
     }
 }

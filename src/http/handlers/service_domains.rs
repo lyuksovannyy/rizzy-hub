@@ -6,7 +6,7 @@ use laravel::validation::{Sometimes, invalid};
 
 use crate::config::hub::Hub;
 use crate::http::handlers::proxy_routes::parse_target;
-use crate::models::{Proxy, Server, Service, ServiceDomain};
+use crate::models::{Proxy, Service, ServiceDomain};
 use crate::support::authentik_setup::ReadyAuthentik;
 use crate::support::guards::{self, Choice};
 use crate::support::middlewares::{self, Pick, Setting};
@@ -89,7 +89,7 @@ pub async fn store(hub: Section<Hub>, service: Service, Valid(form): Valid<NewDo
     };
     let protocol = Protocol::parse(&form.protocol).unwrap_or(Protocol::Http);
     let port = service_port(&service, &form.port, protocol).await?;
-    let yielded = check_whose(&service, &port, protocol).await?;
+    let doubt = check_port(&service, &port, protocol, None).await?;
     let (picks, guard) = Rules {
         middlewares: &form.middlewares,
         authentik: form.authentik.as_deref(),
@@ -114,7 +114,7 @@ pub async fn store(hub: Section<Hub>, service: Service, Valid(form): Valid<NewDo
     let (report, failed) = Box::pin(proxies::attach(&hub, Target::Service(&service), proxy, route)).await?;
     inertia::flash(
         if failed { "error" } else { "toast" },
-        with_notes(report, [port.missing, yielded]),
+        with_notes(report, [port.missing, doubt]),
     )?;
 
     Ok(Redirect::back())
@@ -133,38 +133,21 @@ async fn service_port(service: &Service, typed: &str, protocol: Protocol) -> lar
     }
 }
 
-/// Refuses a port that leads to something else of the service's machine: that would answer under this
-/// name, without whatever stands in front of its own. A service somebody stopped yields its port to the
-/// one that replaces it; the answer says what happens if it comes back.
-async fn check_whose(service: &Service, port: &ServicePort, protocol: Protocol) -> laravel::Result<Option<String>> {
-    let Some(machine) = Server::machine(service.server_id).await? else {
-        return Ok(None);
-    };
-    let protocol = match protocol {
-        Protocol::Http => Protocol::Tcp,
-        raw => raw,
-    };
+/// Refuses a port that somebody else has, the hub itself or a service of the machine: that would answer
+/// under this name, without whatever stands in front of its own. A doubt is only said.
+async fn check_port(
+    service: &Service,
+    port: &ServicePort,
+    protocol: Protocol,
+    edited: Option<&ServiceDomain>,
+) -> laravel::Result<Option<String>> {
     // Boxed, as in `store`.
-    let published = Box::pin(proxy_ports::published_on_wireguard(&machine)).await?;
-    // What the saved Compose file says of the port is a wish. Of two that were deployed with it, the
-    // later one has it: the other had to be stopped first.
-    let holder = published
-        .iter()
-        .filter(|entry| entry.holds(protocol, port.host))
-        .max_by_key(|entry| (!entry.stopped, entry.since));
-    let Some(theirs) = holder.filter(|holder| holder.service != Some(service.id)) else {
-        return Ok(None);
-    };
-    if !theirs.stopped {
-        invalid!(port => format!("Port {} on {} belongs to {}.", port.host, machine.name, theirs.by));
-    }
+    let finding = Box::pin(proxy_ports::finding_for_name(service, port.host, protocol, edited)).await?;
 
-    Ok(Some(format!(
-        "{by} used port {} on {} before it was stopped. If {by} is deployed there again, this name opens {by}.",
-        port.host,
-        machine.name,
-        by = theirs.by
-    )))
+    match finding {
+        Some(finding) if finding.is_error() => invalid!(port => finding.message),
+        finding => Ok(finding.map(|doubt| doubt.message)),
+    }
 }
 
 fn with_notes(report: String, notes: [Option<String>; 2]) -> String {
@@ -231,17 +214,14 @@ pub async fn update(
     };
     let hostname = service_domain.hostname.clone();
     let protocol = Protocol::parse(&service_domain.protocol).unwrap_or(Protocol::Http);
-    let (mut container_port, mut note, mut yielded) = (None, None, None);
+    let (mut container_port, mut note, mut doubt) = (None, None, None);
     let (address, port) = if let Some(service_id) = service_domain.service_id {
         let Some(typed) = form.port.as_deref() else {
             invalid!(port => "Enter the port the service publishes on its server.");
         };
         let service = Service::find_or_fail(service_id).await?;
         let port = service_port(&service, typed, protocol).await?;
-        // Where it leads already is no reason to refuse a sign-in in front of it.
-        if i64::from(port.host) != service_domain.port {
-            yielded = check_whose(&service, &port, protocol).await?;
-        }
+        doubt = check_port(&service, &port, protocol, Some(&service_domain)).await?;
         (container_port, note) = (port.container, port.missing);
         (None, i64::from(port.host))
     } else {
@@ -312,7 +292,7 @@ pub async fn update(
     }
     inertia::flash(
         if failed { "error" } else { "toast" },
-        with_notes(report, [note, yielded]),
+        with_notes(report, [note, doubt]),
     )?;
 
     Ok(Redirect::back())

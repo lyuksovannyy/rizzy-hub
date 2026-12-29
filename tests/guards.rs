@@ -165,7 +165,7 @@ async fn a_database_variable_does_not_hide_what_a_deploy_puts_there(app: Applica
         engine: "mariadb",
         version: Some("11.8".to_owned()),
         container: "main-db-abc123",
-        port: 9000,
+        port: 3306,
         database_name: Some("main".to_owned()),
         username: Some("main".to_owned()),
         password: Some("0123456789abcdef0123".to_owned()),

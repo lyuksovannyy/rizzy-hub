@@ -75,6 +75,52 @@ async fn cloudflare_with_example_com() -> laravel::Result<client::HttpFake> {
 }
 
 #[laravel::test]
+async fn an_app_avoids_the_port_of_a_database_and_of_a_stopped_service(_app: Application) -> laravel::Result<()> {
+    let nas = server("nas", Some("10.213.7.2")).await?;
+    let project = create!(Project { name: "Lab" }).await?;
+    // Nobody can read its saved file any more, so only its last deploy says what it holds.
+    let blog = create!(Service {
+        project: &project,
+        server_id: Some(nas.id),
+        name: "Blog",
+        app_name: "blog-abc123",
+        compose: "services: [",
+    })
+    .await?;
+    let free = async || app::support::catalog::free_port(Some(nas.id), 3000).await;
+    assert_eq!(free().await?, 3000);
+
+    let ran = "services:\n  web:\n    image: x\n    ports: ['3000:80']\n";
+    for (action, compose) in [("deploy", Some(ran)), ("stop", None)] {
+        create!(Deployment {
+            service: &blog,
+            server_id: blog.server_id,
+            action,
+            status: "succeeded",
+            compose,
+        })
+        .await?;
+    }
+    assert_eq!(free().await?, 3001);
+    create!(Database {
+        project: &project,
+        server_id: Some(nas.id),
+        name: "main",
+        engine: "postgres",
+        container: "main-abc123",
+        port: 3001,
+    })
+    .await?;
+    assert_eq!(free().await?, 3002);
+
+    let forgejo = app::support::catalog::find("forgejo").expect("in the catalog");
+    let placed = app::support::catalog::place(forgejo, Some(nas.id), Some(&nas), None).await?;
+    assert_eq!(placed.expect("a place").web_port, 3002);
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn an_app_installs_on_a_server_bound_to_its_wireguard_address(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     let home = server("home", Some("10.213.7.2")).await?;

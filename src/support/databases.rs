@@ -145,18 +145,9 @@ pub async fn links(service: &Service) -> laravel::Result<Links> {
 
 /// The first free port at or above the engine's own on a server, for the WireGuard listener.
 pub async fn free_port(engine: Engine, server_id: Option<u64>) -> laravel::Result<i64> {
-    let on_machine = match server_id {
-        Some(id) => Database::query().filter(Database::server_id.eq(id)),
-        None => Database::query().filter(Database::server_id.is_null()),
-    };
-    let mut taken: Vec<i64> = on_machine.get().await?.into_iter().map(|d| d.port).collect();
-    taken.extend(proxy_ports::taken_by_proxy(server_id).await?.into_iter().map(i64::from));
+    let taken = Box::pin(proxy_ports::taken(server_id)).await?;
 
-    let mut port = i64::from(engine.port());
-    while taken.contains(&port) {
-        port += 1;
-    }
-    Ok(port)
+    Ok(i64::from(proxy_ports::free_from(engine.port(), &taken)))
 }
 
 pub fn is_busy(database: &Database) -> bool {

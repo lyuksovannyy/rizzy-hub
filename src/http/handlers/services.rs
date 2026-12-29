@@ -206,7 +206,7 @@ pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> 
         Ok(stack) => (
             json!({
                 "volumes": stack.volumes,
-                "warnings": service_compose_edits::warnings(&service, &stack).await?,
+                "warnings": stack.warnings,
                 "ports": proxy_ports::findings(&service, &stack, &service.compose).await?,
                 "error": null,
                 "apps": stack

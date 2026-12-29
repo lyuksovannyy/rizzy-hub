@@ -450,20 +450,30 @@ async fn saving_writes_single_ports_out_and_warns_about_the_proxys(app: Applicat
         "services:\n  web:\n    image: x\n    ports:\n      - \"3000:3000\" # page\n      - \"80:80\"\n"
     );
 
-    let refusal = "Port 80 belongs to the proxy on homelab. Write 8080:80 under ports of web.";
+    let findings = json!([{
+        "severity": "error",
+        "service": "web",
+        "other": null,
+        "line": 6,
+        "block_line": 5,
+        "port": 80,
+        "message": "Port 80 on homelab belongs to the proxy. Write 8080:80 under ports of web.",
+    }]);
     let page = app
         .get(&path)
         .with_cookies_from(&session)
         .await
         .assert_ok()
         .assert_inertia();
-    page.equals("stack.warnings", json!([refusal]))
+    page.equals("stack.warnings", json!([]))
+        .equals("stack.ports", findings.clone())
         .equals("compose_version", saved.compose_version())
         .equals("compose_services.0.service", "web")
         .equals("compose_services.0.ports", json!(["3000:3000", "80:80"]));
 
     let answer = edit(&app, &session, &service, json!({ "change": "none" })).await;
-    assert_eq!(answer["warnings"], json!([refusal]));
+    assert_eq!(answer["warnings"], json!([]));
+    assert_eq!(answer["ports"], findings);
 
     Ok(())
 }
@@ -480,6 +490,7 @@ async fn a_deploy_onto_the_proxys_port_ends_before_anything_is_touched(app: Appl
         host: "127.0.0.1",
         username: "podman",
         public_key: "",
+        wg_address: Some("10.213.7.2"),
         local: true,
     })
     .await?;
@@ -498,8 +509,8 @@ async fn a_deploy_onto_the_proxys_port_ends_before_anything_is_touched(app: Appl
     let log = refused.log.unwrap_or_default();
     assert!(
         log.contains(
-            "Port 443 belongs to the proxy on homelab. Write 8443:80 under ports of db. \
-             Port 53 belongs to the DNS server on homelab. Write 5353:53/udp under ports of db."
+            "Port 443 on homelab belongs to the proxy. Write 8443:80 under ports of db. \
+             Port 53/udp on homelab belongs to the DNS server. Write 5353:53/udp under ports of db."
         ),
         "{log}"
     );

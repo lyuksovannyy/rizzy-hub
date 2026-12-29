@@ -11,7 +11,8 @@ use app::models::{
     AuthentikSetup, Deployment, DomainMiddleware, Middleware, Project, Proxy, Server, Service, ServiceDomain,
     SetupState, User,
 };
-use app::support::{authentik_setup, guards, proxies, proxy_ports};
+use app::support::proxy_ports::{self, Severity};
+use app::support::{authentik_setup, guards, proxies};
 use hub_ops::Stack;
 use laravel::db::{self, col, values};
 use laravel::model::{create, update};
@@ -1020,21 +1021,21 @@ const NOTES: &str = "services:\n  web:\n    image: docker.io/library/nginx:1.27\
 /// A service that was stopped for good yields its port to the one that replaces it, which gets its name
 /// before its first deploy.
 #[laravel::test]
-async fn a_stopped_service_yields_its_port_to_the_one_that_replaces_it(app: Application) -> laravel::Result<()> {
+async fn a_stopped_service_keeps_its_port_until_it_is_changed_or_deleted(app: Application) -> laravel::Result<()> {
     let lab = lab(&app, "replaced").await?;
     let mut blog = lab.blog.clone();
-    let deployed = async |service: &Service| {
+    let did = async |service: &Service, action: &str, status: &str| {
         create!(Deployment {
             service: service,
             server_id: service.server_id,
-            action: "deploy",
-            status: "succeeded",
-            compose: Some(NOTES),
+            action,
+            status,
+            compose: (action == "deploy").then_some(NOTES),
         })
         .await
     };
-    deployed(&blog).await?;
-    let notes = create!(Service {
+    did(&blog, "deploy", "succeeded").await?;
+    let mut notes = create!(Service {
         project_id: blog.project_id,
         server_id: blog.server_id,
         name: "Notes",
@@ -1047,28 +1048,47 @@ async fn a_stopped_service_yields_its_port_to_the_one_that_replaces_it(app: Appl
         lab.post(&app, &format!("/services/{}/domains", service.uuid), form)
             .await
     };
-
-    // Away for a moment, or failed, it needs its port again.
-    for status in ["running", "deploying", "failed"] {
-        update!(blog { status }).await?;
-        add(&notes, "notes.lan")
+    let refused = async |service: &Service, sentence: &str| {
+        add(service, "notes.lan")
             .await
-            .assert_invalid_messages(&[("port", "Port 8080 on home belongs to Blog.")]);
-    }
+            .assert_invalid_messages(&[("port", sentence)]);
+    };
+    let runs = "Port 8080 on home belongs to Blog.";
 
-    update!(blog { status: "stopped" }).await?;
+    // The status says nothing: a deploy changes it before it asks.
+    for status in ["running", "deploying", "stopped"] {
+        update!(blog { status }).await?;
+        refused(&notes, runs).await;
+        let named = add(&notes, "notes.lan").await;
+        assert!(!named.text().contains("is stopped"), "{status}");
+    }
+    did(&blog, "deploy", "failed").await?;
+    refused(
+        &notes,
+        &format!("{runs} Blog has failed: change it there and deploy, or stop Blog"),
+    )
+    .await;
+
+    did(&blog, "stop", "succeeded").await?;
+    let stopped = format!("{runs} Blog is stopped and keeps the port until you change it there or delete Blog.");
+    refused(&notes, &stopped).await;
+    assert!(named("notes.lan").await.is_err());
+
+    // Saving the change is enough.
+    update!(blog {
+        compose: NOTES.replace("8080", "8081")
+    })
+    .await?;
     add(&notes, "notes.lan").await.assert_redirect();
     let said = lab.flashed(&app, "toast").await;
-    assert!(
-        said.contains("If Blog is deployed there again, this name opens Blog."),
-        "{said}"
-    );
+    assert!(!said.contains("Blog"), "{said}");
     named("notes.lan").await?;
 
     // The one that runs there has it, even when the stopped one was deployed later.
-    deployed(&notes).await?;
-    deployed(&blog).await?;
-    let mut notes = notes;
+    update!(blog { compose: NOTES }).await?;
+    did(&notes, "deploy", "succeeded").await?;
+    did(&blog, "deploy", "succeeded").await?;
+    did(&blog, "stop", "succeeded").await?;
     update!(notes { status: "running" }).await?;
     add(&notes, "wiki.lan").await.assert_redirect();
     let said = lab.flashed(&app, "toast").await;
@@ -1147,19 +1167,44 @@ async fn a_name_cannot_lead_to_the_port_of_another_service(app: Application) -> 
     add("wiki.lan", "8080").await.assert_redirect();
     named("wiki.lan").await?;
     add("late.lan", "8095").await.assert_redirect();
-    let blog = Stack::parse(
-        "blog",
-        "services:\n  web:\n    image: x\n    ports: ['8095:80']\n",
-        &BTreeMap::new(),
-    )
-    .unwrap();
+    let later = "services:\n  web:\n    image: x\n    ports: ['8095:80']\n";
+    let stack = Stack::parse("blog", later, &BTreeMap::new()).unwrap();
+    let said = async |service: &Service| {
+        let findings = proxy_ports::findings(service, &stack, later).await?;
+        Ok::<_, laravel::Error>(
+            findings
+                .into_iter()
+                .map(|f| (f.severity, f.message))
+                .collect::<Vec<_>>(),
+        )
+    };
+    // The name was there first...
     assert_eq!(
-        proxy_ports::names_led_here(&blog, &lab.blog).await?,
-        [
-            "late.lan of Notes leads to port 8095 on home, which Blog publishes. Change that port, or the name opens Blog."
-        ]
+        said(&lab.blog).await?,
+        [(
+            Severity::Error,
+            "Port 8095 on home belongs to Notes: its name late.lan leads there. Write 8096:80 under ports of web."
+                .to_owned()
+        )]
     );
-    assert!(proxy_ports::names_led_here(&blog, &notes).await?.is_empty());
+    assert!(said(&notes).await?.is_empty());
+    // ...unless Blog has the port already, from before the hub refused that.
+    create!(Deployment {
+        service: &lab.blog,
+        server_id: lab.blog.server_id,
+        action: "deploy",
+        status: "succeeded",
+        compose: Some(later),
+    })
+    .await?;
+    assert_eq!(
+        said(&lab.blog).await?,
+        [(
+            Severity::Warning,
+            "late.lan of Notes leads to port 8095 on home, which Blog publishes. Change that port, or the name opens Blog."
+                .to_owned()
+        )]
+    );
 
     Ok(())
 }

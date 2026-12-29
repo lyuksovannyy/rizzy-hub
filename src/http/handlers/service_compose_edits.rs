@@ -123,15 +123,6 @@ pub async fn cards(service: &Service, links: &Links) -> Vec<ComposeBlock> {
     with_icons(service, &displays, blocks)
 }
 
-/// What the owner should know about a stack before it is deployed.
-pub async fn warnings(service: &Service, stack: &Stack) -> laravel::Result<Vec<String>> {
-    let mut warnings = stack.warnings.clone();
-    warnings.extend(proxy_ports::refusals(stack, service.server_id).await?);
-    warnings.extend(proxy_ports::names_led_here(stack, service).await?);
-
-    Ok(warnings)
-}
-
 fn with_icons(service: &Service, displays: &Displays, mut blocks: Vec<ComposeBlock>) -> Vec<ComposeBlock> {
     for block in &mut blocks {
         if let Some(display) = displays.in_service(&service.app_name, &block.service) {
@@ -177,10 +168,10 @@ impl Page<'_> {
 
     async fn answer(&self, texts: &Texts, error: Option<String>, note: Option<String>) -> laravel::Result<Json<Value>> {
         let (warnings, ports) = match self.stack(texts) {
-            Ok(stack) => (
-                warnings(self.service, &stack).await?,
-                proxy_ports::findings(self.service, &stack, &texts.compose).await?,
-            ),
+            Ok(stack) => {
+                let ports = proxy_ports::findings(self.service, &stack, &texts.compose).await?;
+                (stack.warnings, ports)
+            }
             Err(_) if error.is_some() => Default::default(),
             Err(_) => (self.problem(texts).into_iter().collect(), Vec::new()),
         };

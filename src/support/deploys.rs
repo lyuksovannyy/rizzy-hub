@@ -281,8 +281,9 @@ pub enum Cancellation {
     TooLate,
 }
 
-/// Stops a deploy: at once while it waits, and between two steps once it runs. A step is never
-/// cut off, because what it leaves behind would be anyone's guess.
+/// Stops a deploy: at once while it waits, and between two steps once it runs. A command is
+/// never cut off, because what it leaves behind would be anyone's guess; a wait for health or a watch
+/// is, within seconds.
 pub async fn cancel(deployment: &mut Deployment) -> laravel::Result<Cancellation> {
     deployment.refresh().await?;
     let held = rollouts::held(deployment);
@@ -375,6 +376,47 @@ pub(crate) async fn left_by_the_last(deployment: &Deployment) -> laravel::Result
             _ => Left::Unknown,
         },
     )
+}
+
+/// How a service stands, by the last operation that got to its containers. In the order in which they
+/// keep a port. Not `Service.status`: a deploy has changed that before it asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Rest {
+    Stopped,
+    Failed,
+    Runs,
+}
+
+/// `left_by_the_last` for whoever isn't an operation of the service. A Stop or a removal that failed
+/// never started a container, so what came before it still counts.
+pub(crate) async fn rest_of(service: &Service) -> laravel::Result<Rest> {
+    // Without the logs, which are long.
+    let ended = || {
+        db::table("deployments")
+            .select(["id", "action", "status"])
+            .filter(Deployment::service_id.eq(service.id))
+            .filter(Deployment::status.is_not_in(ACTIVE))
+    };
+    let last = ended()
+        .filter(Deployment::status.eq("succeeded") | Deployment::changed.is_null() | Deployment::changed.eq(true))
+        .filter(Deployment::status.eq("succeeded") | Deployment::action.is_not_in(["stop", "remove"]))
+        .order_by(Deployment::id.desc())
+        .first::<(u64, String, String)>()
+        .await?;
+    let Some((id, action, status)) = last else {
+        return Ok(Rest::Failed);
+    };
+
+    Ok(match (action.as_str(), status.as_str()) {
+        ("deploy", "succeeded") => Rest::Runs,
+        ("stop", "succeeded") => Rest::Stopped,
+        // Its containers are gone, and the deploy that makes them again is on its way. Unless that ended.
+        ("restore", "succeeded") => match ended().filter(Deployment::id.gt(id)).exists().await? {
+            true => Rest::Stopped,
+            false => Rest::Runs,
+        },
+        _ => Rest::Failed,
+    })
 }
 
 async fn start_now(
@@ -1274,11 +1316,11 @@ async fn attempt(
     remember(service, source, deployment).await?;
     stop_if_asked(deployment, progress, "the first step").await?;
     let stack = stack_to_deploy(service).await?;
-    for led in proxy_ports::names_led_here(&stack, service)
+    let findings = Box::pin(proxy_ports::findings(service, &stack, &service.compose))
         .await
-        .map_err(|e| e.to_string())?
-    {
-        progress.log.push_str(&format!("! {led}\n"));
+        .map_err(|e| e.to_string())?;
+    for warning in findings.iter().filter(|finding| !finding.is_error()) {
+        progress.log.push_str(&format!("! {}\n", warning.message));
     }
     guards::close_before(hub, service, action, Some(&stack)).await?;
 
@@ -1338,8 +1380,8 @@ async fn is_cancelled(deployment: &Deployment) -> bool {
         })
 }
 
-/// Asked between two steps of a deploy: an error, and `cancelled` set, once someone wants it
-/// stopped.
+/// Asked between two steps of a deploy, and while it only waits or watches: an error, and `cancelled`
+/// set, once someone wants it stopped.
 pub(crate) async fn stop_if_asked(deployment: &Deployment, progress: &mut Progress, next: &str) -> Result<(), Failure> {
     if !is_cancelled(deployment).await {
         return Ok(());
@@ -1553,7 +1595,7 @@ fn short(commit: &str) -> &str {
 async fn stack_to_deploy(service: &Service) -> Result<Stack, String> {
     let links = databases::links(service).await.map_err(|e| e.to_string())?;
     let mut stack = links.stack(service).map_err(|e| e.to_string())?;
-    let refusals = proxy_ports::refusals(&stack, service.server_id)
+    let refusals = Box::pin(proxy_ports::refusals(service, &stack))
         .await
         .map_err(|e| e.to_string())?;
     if !refusals.is_empty() {

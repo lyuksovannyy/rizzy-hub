@@ -28,6 +28,7 @@ use crate::support::dns::{self, ProviderKind, RecordInput, Srv, Zone};
 use crate::support::guards::NoAnswer;
 use crate::support::middlewares::{ForRoute, Pick};
 use crate::support::operations::{self, BEAT};
+use crate::support::proxy_ports::{Finding, Listener, Severity};
 use crate::support::routing::{self, Claim};
 use crate::support::{
     authentik, catalog, certificates, guards, machines, middlewares, port_pairs, proxy_logs, proxy_ports,
@@ -317,9 +318,8 @@ async fn push(hub: &Hub, id: u64, pusher: &str, no_answer: NoAnswer) -> laravel:
     Ok(outcome)
 }
 
-/// Leaves the WireGuard side of a LAN port to a service of the machine that publishes it, also
-/// while that is stopped: Traefik holding the port would keep it from starting again. One line for
-/// each.
+/// Leaves the WireGuard side of a LAN port to a service of the machine that holds it, also while that
+/// is stopped: Traefik holding the port would keep it from starting again. One line for each.
 async fn leave_ports_of_services(config: &mut proxy::Proxy, server: &Server) -> laravel::Result<String> {
     let Some(address) = config.wg_address.map(Bind::Address) else {
         return Ok(String::new());
@@ -1280,15 +1280,22 @@ async fn check_unserved(proxy: &Proxy, hostname: &str, protocol: Protocol, publi
         if routes.filter(ServiceDomain::hostname.eq(hostname)).exists().await? {
             invalid!(hostname => format!("{hostname} already answers on HTTPS."));
         }
-    } else if routes
-        .filter(ServiceDomain::public_port.eq(public_port))
-        .exists()
-        .await?
-    {
-        invalid!(public_port => "This proxy already uses that port.");
+    } else if has_route_on(proxy, protocol, public_port).await? {
+        invalid!(public_port => PORT_SERVED);
     }
 
     Ok(())
+}
+
+const PORT_SERVED: &str = "This proxy already uses that port.";
+
+async fn has_route_on(proxy: &Proxy, protocol: Protocol, public_port: i64) -> laravel::Result<bool> {
+    ServiceDomain::query()
+        .filter(ServiceDomain::proxy_id.eq(proxy.id))
+        .filter(ServiceDomain::protocol.eq(protocol.slug()))
+        .filter(ServiceDomain::public_port.eq(public_port))
+        .exists()
+        .await
 }
 
 /// Why a service can't have a domain where it is.
@@ -1340,7 +1347,12 @@ pub async fn attach(
 
     let proxy_server = Server::find_or_fail(proxy.server_id).await?;
     if protocol != Protocol::Http {
-        check_public_port(hub, &proxy, &proxy_server, protocol, scope, public_port).await?;
+        let (service, upstream) = match &target {
+            Target::Service(service) => (Some(*service), upstream(service).await?.map(Upstream::from)),
+            Target::Outside { address, .. } => (None, Some(Upstream::clone(address))),
+        };
+        let route = raw_route_to(upstream, protocol, scope, route.port, public_port);
+        check_public_port(hub, &proxy, &proxy_server, route, service).await?;
     }
 
     let (service_id, target_host, target_https) = match target {
@@ -1562,7 +1574,17 @@ async fn change_now(
         }
     }
     if raw && (moves || public_port != before.public_port) {
-        check_public_port(hub, &to.proxy, &server, protocol, scope, public_port).await?;
+        let service = match domain.service_id {
+            Some(id) => Some(Service::find_or_fail(id).await?),
+            None => None,
+        };
+        let upstream = match (&service, &to.outside) {
+            (Some(service), _) => upstream(service).await?.map(Upstream::from),
+            (None, Some((address, _))) => Some(address.clone()),
+            (None, None) => domain.target_host.as_deref().and_then(Upstream::parse),
+        };
+        let route = raw_route_to(upstream, protocol, scope, to.port, public_port);
+        check_public_port(hub, &to.proxy, &server, route, service.as_ref()).await?;
     }
 
     domain.proxy_id = to.proxy.id;
@@ -1840,54 +1862,90 @@ async fn write_what_dns_took(told: &ServiceDomain, domain: &ServiceDomain) -> la
     Ok(())
 }
 
+/// A raw route that isn't saved yet, for what has to be known before that.
+pub fn raw_route_to(
+    upstream: Option<Upstream>,
+    protocol: Protocol,
+    scope: Scope,
+    port: i64,
+    public_port: i64,
+) -> Route {
+    Route {
+        id: 0,
+        hostname: String::new(),
+        protocol,
+        scope,
+        upstream: upstream.unwrap_or_else(|| Ipv4Addr::LOCALHOST.into()),
+        port: u16::try_from(port).unwrap_or_default(),
+        public_port: u16::try_from(public_port).unwrap_or_default(),
+        hub_certificate: false,
+        upstream_https: false,
+        sign_in: None,
+        middlewares: Vec::new(),
+        closed: false,
+    }
+}
+
+/// What the hub itself knows against `proxy` opening the public port of a raw route: ports it never
+/// opens, its other routes, and what services, databases and the hub have on its machine. `service` is
+/// the one the route leads to.
+pub async fn against_public_port(
+    proxy: &Proxy,
+    server: &Server,
+    route: &Route,
+    service: Option<&Service>,
+) -> laravel::Result<Option<Finding>> {
+    let port = route.public_port;
+    let refused = |message: &str| Ok(Some(Finding::alone(Severity::Error, port, message)));
+    if proxy::RESERVED_PORTS.contains(&port) {
+        return refused("Pick a port other than 22, 53, 80, 443 and 51820.");
+    }
+    if has_route_on(proxy, route.protocol, i64::from(port)).await? {
+        return refused(PORT_SERVED);
+    }
+
+    // A LAN name does without the WireGuard address where a service has its port there, unless it has
+    // no other. A service that answers on that very port itself needs no proxy, so nothing is opened.
+    let binds = opened_on(proxy, server).bind_addresses(route);
+    let needed = &binds[..binds.len().min(1)];
+
+    proxy_ports::finding_for_listener(server, Listener::Proxy(service), route.protocol, port, needed).await
+}
+
+/// The proxy with nothing but its addresses, which decide where a route of it listens.
+fn opened_on(proxy: &Proxy, server: &Server) -> proxy::Proxy {
+    proxy::Proxy {
+        wg_address: server.wireguard_ip(),
+        lan_address: proxy.lan_ip(),
+        ..proxy::Proxy::default()
+    }
+}
+
 /// Refuses a raw port that `proxy` can't open.
 async fn check_public_port(
     hub: &Hub,
     proxy: &Proxy,
     server: &Server,
-    protocol: Protocol,
-    scope: Scope,
-    public_port: i64,
+    route: Route,
+    service: Option<&Service>,
 ) -> laravel::Result<()> {
-    if proxy::RESERVED_PORTS.iter().any(|p| i64::from(*p) == public_port) {
-        invalid!(public_port => "Pick a port other than 22, 53, 80, 443 and 51820.");
+    let found = Box::pin(against_public_port(proxy, server, &route, service)).await?;
+    if let Some(finding) = found.filter(Finding::is_error) {
+        invalid!(public_port => finding.message);
     }
-    check_unserved(proxy, "", protocol, public_port).await?;
-    let port = u16::try_from(public_port).unwrap_or_default();
 
-    ensure_port_free(hub, proxy, server, protocol, scope, port).await
+    ensure_port_free(hub, proxy, server, route).await
 }
 
 /// Refuses a raw port another program on the proxy's server already holds, such as a mail
 /// server's own 25, or where proxies ask an Authentik that may be down right now. Makes sure the
 /// root helper lets the proxy bind ports below 80. When the server can't be asked, what listens
 /// there is left to the next push, which refuses it too.
-async fn ensure_port_free(
-    hub: &Hub,
-    proxy: &Proxy,
-    server: &Server,
-    protocol: Protocol,
-    scope: Scope,
-    port: u16,
-) -> laravel::Result<()> {
+async fn ensure_port_free(hub: &Hub, proxy: &Proxy, server: &Server, route: Route) -> laravel::Result<()> {
+    let port = route.public_port;
     let mut probe = proxy::Proxy {
-        routes: vec![Route {
-            id: 0,
-            hostname: String::new(),
-            protocol,
-            scope,
-            upstream: Ipv4Addr::LOCALHOST.into(),
-            port,
-            public_port: port,
-            hub_certificate: false,
-            upstream_https: false,
-            sign_in: None,
-            middlewares: Vec::new(),
-            closed: false,
-        }],
-        wg_address: server.wireguard_ip(),
-        lan_address: proxy.lan_ip(),
-        ..proxy::Proxy::default()
+        routes: vec![route],
+        ..opened_on(proxy, server)
     };
     if let Some((id, refusal)) = guards::refused_routes(&probe).await?.pop()
         && !probe.keep_off_wireguard(id)

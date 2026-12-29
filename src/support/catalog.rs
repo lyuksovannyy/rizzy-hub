@@ -4,7 +4,7 @@
 //! (`Topology`); whatever installs one asks `taken` and `unfit` first, and the unique
 //! `app_installs.singleton_key` settles what two requests at once can't see of each other.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use hub_ops::Runtime;
 use hub_ops::garage;
@@ -15,6 +15,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::models::{AppInstall, InstallRole, S3Destination, Server, Service, ServiceDomain};
+use crate::support::proxy_ports;
 
 /// How many copies of an app there may be, and where.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -603,12 +604,9 @@ pub async fn place(
         (None, None) => ("0.0.0.0".to_owned(), hub_host()),
     };
 
-    let mut taken = published_ports(server_id).await?;
+    let mut taken = Box::pin(proxy_ports::taken(server_id)).await?;
     let mut claim = |wanted: u16| {
-        let mut port = wanted;
-        while taken.contains(&port) {
-            port += 1;
-        }
+        let port = proxy_ports::free_from(wanted, &taken);
         taken.insert(port);
         port
     };
@@ -629,15 +627,11 @@ pub async fn place(
     }))
 }
 
-/// The first port at or above `wanted` that no service on the machine publishes yet.
+/// The first port at or above `wanted` that nobody on the machine has or wants yet.
 pub async fn free_port(server_id: Option<u64>, wanted: u16) -> laravel::Result<u16> {
-    let taken = published_ports(server_id).await?;
-    let mut port = wanted;
-    while taken.contains(&port) {
-        port += 1;
-    }
+    let taken = Box::pin(proxy_ports::taken(server_id)).await?;
 
-    Ok(port)
+    Ok(proxy_ports::free_from(wanted, &taken))
 }
 
 /// Brings a catalog install in line before its deploy: one placed before its machine joined
@@ -808,38 +802,6 @@ pub(crate) fn hub_host() -> String {
         .unwrap_or_else(|| "localhost".to_owned())
 }
 
-/// Host ports that are taken on a machine: those its services publish, read from their Compose
-/// files, and those its proxy listens on.
-async fn published_ports(server_id: Option<u64>) -> laravel::Result<BTreeSet<u16>> {
-    let query = Service::query();
-    let services = match server_id {
-        Some(id) => query.filter(Service::server_id.eq(id)).get().await?,
-        None => query.filter(Service::server_id.is_null()).get().await?,
-    };
-
-    let published = services
-        .iter()
-        .filter_map(|service| service.stack().ok())
-        .flat_map(|stack| stack.services)
-        .flat_map(|service| service.ports)
-        .filter_map(|spec| host_port(&spec));
-
-    Ok(published
-        .chain(super::proxy_ports::taken_by_proxy(server_id).await?)
-        .collect())
-}
-
-/// `8080` from `8080:80`, `10.0.0.1:8080:80` or `8080:80/udp`; `None` when only the
-/// container port is given.
-fn host_port(spec: &str) -> Option<u16> {
-    let spec = spec.split('/').next()?;
-    let parts: Vec<&str> = spec.rsplitn(3, ':').collect();
-    match parts.as_slice() {
-        [_, host] | [_, host, _] => host.split('-').next()?.parse().ok(),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use hub_ops::{Engine, Stack};
@@ -945,13 +907,5 @@ mod tests {
         assert_eq!(first["SECRET_KEY"].len(), 40);
         assert_ne!(first["SECRET_KEY"], second["SECRET_KEY"]);
         assert_eq!(first["ROOT_URL"], "https://git.example.com/");
-    }
-
-    #[test]
-    fn host_ports_are_read_from_every_spec_form() {
-        assert_eq!(host_port("8080:80"), Some(8080));
-        assert_eq!(host_port("10.0.0.1:8080:80/udp"), Some(8080));
-        assert_eq!(host_port("9000-9001:9000-9001"), Some(9000));
-        assert_eq!(host_port("80"), None);
     }
 }

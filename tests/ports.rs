@@ -1,0 +1,1353 @@
+//! Who has a port of a machine, in every place where that is asked. Two stand-ins play the machines:
+//! one for `podman`, where the hub's own services are really deployed, and one for `ssh`.
+
+use std::collections::BTreeMap;
+
+use app::models::{
+    Database, Deployment, HeldPorts, ImageChange, Project, Proxy, S3Destination, Server, Service, ServiceDomain,
+};
+use app::support::deploys::{self, Action};
+use app::support::proxy_ports::{self, Severity};
+use app::support::{databases, proxies, rollbacks};
+use hub_ops::Stack;
+use hub_ops::proxy::Protocol;
+use laravel::model::{create, update};
+use laravel::testing::TestResponse;
+use laravel::testing::prelude::*;
+use serde_json::{Value, json};
+
+mod fake_ssh;
+mod wiki;
+
+use fake_ssh::FakeServer;
+use wiki::{Wiki, unlocked, until};
+
+const STOPPED: &str = "Port 8080 on home belongs to Blog. \
+                       Blog is stopped and keeps the port until you change it there or delete Blog.";
+
+fn publishing(port: &str) -> String {
+    format!("services:\n  web:\n    image: docker.io/library/nginx:1.27\n    ports: ['{port}']\n")
+}
+
+/// The hub's own machine, in the WireGuard network. `test` keeps those of different tests apart.
+async fn home(test: &str) -> laravel::Result<(Server, FakeServer)> {
+    let fake = FakeServer::new(&format!("home-{test}.ports.test"));
+    let server = create!(Server {
+        name: "home",
+        host: &fake.host,
+        port: 22,
+        username: "podman",
+        public_key: "",
+        wg_address: Some("10.213.7.2"),
+        wg_endpoint: Some("203.0.113.7"),
+        local: true,
+        status: "ready",
+    })
+    .await?;
+
+    Ok((server, fake))
+}
+
+async fn proxy_on(server: &Server, lan_address: Option<&str>) -> laravel::Result<Proxy> {
+    create!(Proxy {
+        server: server,
+        lan_address,
+        dns: true,
+        status: "running",
+    })
+    .await
+}
+
+/// A service of the hub's own machine that was never deployed.
+async fn service(name: &str, compose: &str) -> laravel::Result<Service> {
+    let project = match Project::query().first().await? {
+        Some(project) => project,
+        None => create!(Project { name: "Lab" }).await?,
+    };
+
+    create!(Service {
+        project: &project,
+        name,
+        app_name: Service::app_name_for(name),
+        compose,
+    })
+    .await
+}
+
+/// Notes on record that an operation on the service as it is saved ended like this.
+async fn did(service: &Service, action: &str, status: &str) -> laravel::Result<()> {
+    let is_deploy = action == "deploy";
+    create!(Deployment {
+        service: service,
+        server_id: service.server_id,
+        action,
+        status,
+        compose: is_deploy.then(|| service.compose.clone()),
+        env: service.env.clone().filter(|_| is_deploy),
+    })
+    .await
+    .map(drop)
+}
+
+async fn stopped(name: &str, compose: &str) -> laravel::Result<Service> {
+    let service = service(name, compose).await?;
+    did(&service, "deploy", "succeeded").await?;
+    did(&service, "stop", "succeeded").await?;
+
+    Ok(service)
+}
+
+async fn name(service: &Service, proxy: &Proxy, hostname: &str, port: i64) -> laravel::Result<ServiceDomain> {
+    create!(ServiceDomain {
+        service_id: Some(service.id),
+        proxy: proxy,
+        hostname,
+        protocol: "http",
+        scope: proxies::scope_for(hostname).slug(),
+        port,
+        public_port: 443,
+    })
+    .await
+}
+
+/// What stands against a name of `service` that leads to this port, if anything.
+async fn against(service: &Service, port: u16) -> laravel::Result<Option<String>> {
+    let finding = proxy_ports::finding_for_name(service, port, Protocol::Http, None).await?;
+
+    Ok(finding.map(|finding| finding.message))
+}
+
+async fn is_free(service: &Service, port: u16) -> laravel::Result<bool> {
+    Ok(against(service, port).await?.is_none())
+}
+
+async fn live(app: &Application, session: &TestResponse, service: &Service, compose: &str) -> Value {
+    app.post(format!("/services/{}/compose-edits", service.uuid))
+        .with_cookies_from(session)
+        .header("X-Hub-Poll", "1")
+        .json(json!({ "change": "none", "compose": compose }))
+        .await
+        .assert_ok()
+        .json()
+}
+
+async fn check(app: &Application, session: &TestResponse, service: &Service, asked: &str) -> Value {
+    app.get(format!("/services/{}/port-checks?{asked}", service.uuid))
+        .with_cookies_from(session)
+        .header("X-Hub-Poll", "1")
+        .await
+        .assert_ok()
+        .json()
+}
+
+async fn add(app: &Application, session: &TestResponse, service: &Service, form: Value) -> TestResponse {
+    let page = format!("/services/{}", service.uuid);
+    app.post(format!("{page}/domains"))
+        .with_cookies_from(session)
+        .from(&page)
+        .json(form)
+        .await
+}
+
+fn log(deployment: &Deployment) -> &str {
+    deployment.log.as_deref().unwrap_or_default()
+}
+
+/// A service the stand-in for `podman` really deploys, called `name`.
+async fn installed(app: &Application, name: &str, port: &str) -> laravel::Result<Wiki> {
+    let mut wiki = Wiki::new(app).await?;
+    let service = &mut wiki.service;
+    update!(service { name }).await?;
+    wiki.image("web");
+    publish(&wiki, port).await?;
+
+    Ok(wiki)
+}
+
+async fn publish(wiki: &Wiki, port: &str) -> laravel::Result<()> {
+    let web = format!("  web:\n    image: APP-web:latest\n    ports: ['{port}']\n");
+    wiki.save_compose(port, &web).await
+}
+
+#[laravel::test(app = wiki::hub)]
+async fn a_stopped_service_holds_its_port_in_every_place(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let (server, machine) = home("everywhere").await?;
+    let proxy = proxy_on(&server, None).await?;
+    stopped("Blog", &publishing("8080:80")).await?;
+    let notes = installed(&app, "Notes", "8080:3000").await?;
+
+    let saved = notes.service().await?;
+    let answer = live(&app, &session, &saved, &saved.compose).await;
+    assert_eq!(
+        answer["ports"],
+        json!([{
+            "severity": "error",
+            "service": "web",
+            "other": null,
+            "line": 5,
+            "block_line": 3,
+            "port": 8080,
+            "message": format!("{STOPPED} Write 8081:3000 under ports of web."),
+        }])
+    );
+    assert_eq!(answer["warnings"], json!([]));
+
+    let answer = check(&app, &session, &saved, "port=8080&protocol=http").await;
+    assert_eq!(answer["finding"]["message"], STOPPED);
+    assert_eq!(answer["finding"]["severity"], "error");
+    assert_eq!(answer["finding"]["service"], Value::Null);
+    let form = json!({ "hostname": "notes.lan", "protocol": "http", "port": "8080" });
+    add(&app, &session, &saved, form)
+        .await
+        .assert_invalid_messages(&[("port", STOPPED)]);
+
+    // The proxy has no other address for a LAN name than the one where Blog has its port.
+    let asked = "port=9000&protocol=tcp&public_port=8080&hostname=play.lan";
+    let answer = check(&app, &session, &saved, asked).await;
+    assert_eq!(answer["finding"], Value::Null);
+    assert_eq!(answer["public_finding"]["message"], STOPPED);
+    let form = json!({ "hostname": "play.lan", "protocol": "tcp", "port": "9000", "public_port": 8080 });
+    add(&app, &session, &saved, form)
+        .await
+        .assert_invalid_messages(&[("public_port", STOPPED)]);
+    app.assert_database_count("service_domains", 0).await;
+    assert_eq!(machine.commands(), "", "nobody asked the machine");
+
+    let refused = notes.deploy().await?;
+    assert_eq!(refused.status, "failed");
+    assert!(
+        log(&refused).contains(&format!("✗ {STOPPED} Write 8081:3000")),
+        "{refused:?}"
+    );
+
+    proxy.delete().await?;
+    app.post("/apps/garage/installs")
+        .with_cookies_from(&session)
+        .from("/apps/garage")
+        .form([
+            ("server", "local"),
+            ("name", "s3"),
+            ("port", "8080"),
+            ("bucket", "backups"),
+        ])
+        .await
+        .assert_invalid_messages(&[("port", STOPPED)]);
+    assert_eq!(machine.commands(), "");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_changed_port_is_free_once_a_stopped_service_is_saved(_app: Application) -> laravel::Result<()> {
+    let (server, _) = home("changed").await?;
+    let proxy = proxy_on(&server, None).await?;
+    let notes = service("Notes", "").await?;
+    let mut blog = stopped("Blog", &publishing("8080:80")).await?;
+
+    // Another port in the container frees nothing.
+    update!(blog {
+        compose: publishing("8080:3000")
+    })
+    .await?;
+    assert_eq!(against(&notes, 8080).await?.as_deref(), Some(STOPPED));
+    update!(blog {
+        compose: publishing("8081:80")
+    })
+    .await?;
+    assert!(is_free(&notes, 8080).await?);
+    assert!(is_free(&notes, 8081).await?, "nobody ran it there yet");
+
+    // A name leads to the old port still, so that is said from the start.
+    let mut lan = name(&blog, &proxy, "blog.lan", 8080).await?;
+    let mut managed = name(&blog, &proxy, "lab-blog-abc.internal", 8080).await?;
+    update!(managed { managed: true }).await?;
+    update!(blog {
+        compose: publishing("8080:80")
+    })
+    .await?;
+    assert_eq!(
+        against(&notes, 8080).await?.as_deref(),
+        Some(
+            "Port 8080 on home belongs to Blog. Blog is stopped and keeps the port until you change it there \
+             and in its name blog.lan or delete Blog."
+        )
+    );
+    update!(blog {
+        compose: publishing("8081:80")
+    })
+    .await?;
+    assert_eq!(
+        against(&notes, 8080).await?.as_deref(),
+        Some("Port 8080 on home belongs to Blog: its name blog.lan leads there.")
+    );
+    update!(lan { port: 8081 }).await?;
+    assert!(is_free(&notes, 8080).await?);
+
+    // By a variable of its environment.
+    let mut shop = service("Shop", &publishing("${PORT}:80")).await?;
+    update!(shop {
+        env: Some("PORT=7000\n")
+    })
+    .await?;
+    did(&shop, "deploy", "succeeded").await?;
+    did(&shop, "stop", "succeeded").await?;
+    assert!(!is_free(&notes, 7000).await?);
+    update!(shop {
+        env: Some("PORT=7001\n")
+    })
+    .await?;
+    assert!(is_free(&notes, 7000).await?);
+
+    // One port out of a range.
+    let mut range = stopped("Range", &publishing("9000-9002:9000-9002")).await?;
+    assert!(!is_free(&notes, 9000).await?);
+    update!(range {
+        compose: publishing("9001-9002:9001-9002")
+    })
+    .await?;
+    assert!(is_free(&notes, 9000).await?);
+    assert!(!is_free(&notes, 9001).await? && !is_free(&notes, 9002).await?);
+    // What can't be read has let go of nothing.
+    update!(range { compose: "services: [" }).await?;
+    assert!(!is_free(&notes, 9000).await?);
+
+    Ok(())
+}
+
+#[laravel::test(app = wiki::hub)]
+async fn a_removal_that_failed_leaves_a_stopped_service_stopped(app: Application) -> laravel::Result<()> {
+    let nas = FakeServer::new("nas-gone.ports.test");
+    let server = create!(Server {
+        name: "nas",
+        host: &nas.host,
+        username: "podman",
+        public_key: "",
+        wg_address: Some("10.213.7.3"),
+    })
+    .await?;
+    nas.goes_down();
+    let hub = app.config().section::<app::config::hub::Hub>().clone();
+    let there = async |name: &str, port: &str| {
+        let mut service = service(name, &publishing(port)).await?;
+        update!(service {
+            server_id: Some(server.id)
+        })
+        .await?;
+        did(&service, "deploy", "succeeded").await?;
+        Ok::<_, laravel::Error>(service)
+    };
+    let (mut blog, mut shop) = (there("Blog", "8080:80").await?, there("Shop", "9000:80").await?);
+    did(&blog, "stop", "succeeded").await?;
+    let mut notes = service("Notes", "").await?;
+    update!(notes {
+        server_id: Some(server.id)
+    })
+    .await?;
+
+    for (service, action) in [(&blog, Action::Remove { volumes: false }), (&shop, Action::Stop)] {
+        let failed = deploys::start(service, action, hub.clone()).await?;
+        until(async || Ok(!Deployment::find_or_fail(failed.id).await?.is_active())).await?;
+        assert_eq!(Deployment::find_or_fail(failed.id).await?.status, "failed");
+    }
+    for (service, port) in [(&mut blog, "8081:80"), (&mut shop, "9001:80")] {
+        service.refresh().await?;
+        update!(service {
+            compose: publishing(port)
+        })
+        .await?;
+    }
+
+    assert!(is_free(&notes, 8080).await?);
+    assert_eq!(
+        against(&notes, 9000).await?.as_deref(),
+        Some("Port 9000 on nas belongs to Shop."),
+        "it runs, for all anybody knows"
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_neighbour_that_needs_its_projects_database_holds_its_port(_app: Application) -> laravel::Result<()> {
+    home("linked").await?;
+    let linked = |port: &str| {
+        format!(
+            "{}    environment:\n      URL: '${{DB_MAIN_URL:?}}'\n",
+            publishing(port)
+        )
+    };
+    let mut blog = service("Blog", &linked("8080:80")).await?;
+    let project = Project::query().first_or_fail().await?;
+    let database = create!(Database {
+        project: &project,
+        name: "main",
+        engine: "mariadb",
+        container: "main-abc123",
+        port: 3306,
+        database_name: Some("main"),
+        username: Some("main"),
+        password: Some("0123456789abcdef0123"),
+        root_password: Some("fedcba98765432100123"),
+    })
+    .await?;
+    assert!(blog.stack().is_err(), "it can't be read by itself");
+    assert!(databases::links(&blog).await?.stack(&blog).is_ok());
+    did(&blog, "deploy", "succeeded").await?;
+    let notes = service("Notes", "").await?;
+
+    assert_eq!(
+        against(&notes, 8080).await?.as_deref(),
+        Some("Port 8080 on home belongs to Blog.")
+    );
+    did(&blog, "stop", "succeeded").await?;
+    assert_eq!(against(&notes, 8080).await?.as_deref(), Some(STOPPED));
+    update!(blog {
+        compose: linked("8081:80")
+    })
+    .await?;
+    assert!(is_free(&notes, 8080).await?, "the saved file is read with it too");
+
+    // Without its database nobody can say what it published.
+    update!(blog {
+        compose: linked("8080:80")
+    })
+    .await?;
+    database.delete().await?;
+    assert!(is_free(&notes, 8080).await?);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_failed_service_gives_up_its_port_once_it_is_stopped_and_saved(_app: Application) -> laravel::Result<()> {
+    let (server, _) = home("failed").await?;
+    let proxy = proxy_on(&server, None).await?;
+    let mut blog = service("Blog", &publishing("8080:80")).await?;
+    did(&blog, "deploy", "succeeded").await?;
+    did(&blog, "deploy", "failed").await?;
+    let notes = service("Notes", "").await?;
+    let failed = "Port 8080 on home belongs to Blog. Blog has failed: change it there and deploy, or stop Blog, \
+                  then saving the change is enough.";
+
+    assert_eq!(against(&notes, 8080).await?.as_deref(), Some(failed));
+    let lan = name(&blog, &proxy, "blog.lan", 8080).await?;
+    assert_eq!(
+        against(&notes, 8080).await?,
+        Some(failed.replace("change it there", "change it there and in its name blog.lan"))
+    );
+    lan.delete().await?;
+
+    update!(blog {
+        compose: publishing("8081:80")
+    })
+    .await?;
+    assert_eq!(
+        against(&notes, 8080).await?.as_deref(),
+        Some(failed),
+        "saved, not stopped"
+    );
+    did(&blog, "stop", "succeeded").await?;
+    assert!(is_free(&notes, 8080).await?);
+
+    // The other way out.
+    update!(blog {
+        compose: publishing("8080:80")
+    })
+    .await?;
+    did(&blog, "deploy", "succeeded").await?;
+    did(&blog, "deploy", "failed").await?;
+    assert_eq!(against(&notes, 8080).await?.as_deref(), Some(failed));
+    update!(blog {
+        compose: publishing("8081:80")
+    })
+    .await?;
+    did(&blog, "deploy", "succeeded").await?;
+    assert!(is_free(&notes, 8080).await?);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_service_that_runs_holds_its_port_until_the_change_is_deployed(_app: Application) -> laravel::Result<()> {
+    home("running").await?;
+    let mut blog = service("Blog", &publishing("8080:80")).await?;
+    did(&blog, "deploy", "succeeded").await?;
+    let notes = service("Notes", "").await?;
+    let holds = |port: u16| Some(format!("Port {port} on home belongs to Blog."));
+
+    update!(blog {
+        compose: publishing("8081:80")
+    })
+    .await?;
+    assert_eq!(against(&notes, 8080).await?, holds(8080));
+    assert_eq!(against(&notes, 8081).await?, None);
+    did(&blog, "deploy", "succeeded").await?;
+    assert_eq!(against(&notes, 8080).await?, None);
+    assert_eq!(against(&notes, 8081).await?, holds(8081));
+
+    // A restore took its containers away, and the deploy that makes them again is on its way...
+    update!(blog {
+        compose: publishing("8082:80")
+    })
+    .await?;
+    did(&blog, "restore", "succeeded").await?;
+    assert_eq!(against(&notes, 8081).await?, holds(8081));
+    // ...until that ended before it got to them.
+    create!(Deployment {
+        service: &blog,
+        action: "deploy",
+        status: "failed",
+        changed: Some(false),
+    })
+    .await?;
+    assert_eq!(against(&notes, 8081).await?, None);
+
+    // Two of the same name are told apart.
+    let garden = create!(Project { name: "Garden" }).await?;
+    let mut other = service("Blog", &publishing("7000:80")).await?;
+    update!(other { project_id: garden.id }).await?;
+    did(&other, "deploy", "succeeded").await?;
+    assert_eq!(
+        against(&notes, 7000).await?.as_deref(),
+        Some("Port 7000 on home belongs to Blog in Garden.")
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn deleting_a_service_or_a_domain_frees_its_port(_app: Application) -> laravel::Result<()> {
+    let (server, _) = home("deleted").await?;
+    let proxy = proxy_on(&server, None).await?;
+    let blog = stopped("Blog", &publishing("8080:80")).await?;
+    let shop = service("Shop", "").await?;
+    let lan = name(&shop, &proxy, "shop.lan", 8090).await?;
+    let notes = service("Notes", "").await?;
+
+    assert!(!is_free(&notes, 8080).await? && !is_free(&notes, 8090).await?);
+    lan.delete().await?;
+    assert!(!is_free(&notes, 8080).await? && is_free(&notes, 8090).await?);
+    blog.delete().await?;
+    assert!(is_free(&notes, 8080).await?);
+
+    Ok(())
+}
+
+#[laravel::test(app = wiki::hub)]
+async fn a_file_nobody_deployed_holds_nothing_until_its_deploy_succeeds(app: Application) -> laravel::Result<()> {
+    home("draft").await?;
+    let notes = service("Notes", "").await?;
+    let drafts = installed(&app, "Drafts", "8080:80").await?;
+
+    assert!(is_free(&notes, 8080).await?);
+    drafts.put("fail", "^start");
+    assert_eq!(drafts.deploy().await?.status, "failed");
+    assert!(is_free(&notes, 8080).await?, "its first deploy failed");
+    drafts.take("fail");
+    let good = drafts.deploy().await?;
+    assert_eq!(good.status, "succeeded", "{good:?}");
+    assert_eq!(
+        against(&notes, 8080).await?.as_deref(),
+        Some("Port 8080 on home belongs to Drafts.")
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = wiki::hub)]
+async fn the_older_of_two_names_has_a_port_nobody_publishes(app: Application) -> laravel::Result<()> {
+    let (server, _) = home("older").await?;
+    let proxy = proxy_on(&server, None).await?;
+    let (blog, notes) = (
+        installed(&app, "Blog", "8095:80").await?,
+        installed(&app, "Notes", "8095:80").await?,
+    );
+    let blogs = name(&blog.service, &proxy, "blog.lan", 8095).await?;
+    let mine = name(&notes.service, &proxy, "notes.lan", 8095).await?;
+    let refusal = "Port 8095 on home belongs to Blog: its name blog.lan leads there. Write 8096:80 under ports of web.";
+
+    let refused = notes.deploy().await?;
+    assert_eq!(refused.status, "failed");
+    assert!(log(&refused).contains(refusal), "{refused:?}");
+    let good = blog.deploy().await?;
+    assert_eq!(good.status, "succeeded", "{good:?}");
+
+    // The other way round, once the older name is gone.
+    for port in ["8097:80", "8095:80"] {
+        let is_free = port == "8097:80";
+        publish(&blog, port).await?;
+        if is_free {
+            blog.deploy().await?;
+        }
+    }
+    blogs.delete().await?;
+    let refused = blog.deploy().await?;
+    assert_eq!(refused.status, "failed");
+    assert!(
+        log(&refused).contains("Port 8095 on home belongs to Notes: its name notes.lan leads there."),
+        "{refused:?}"
+    );
+    let good = notes.deploy().await?;
+    assert_eq!(good.status, "succeeded", "{good:?}");
+    mine.delete().await?;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_domain_holds_the_port_it_leads_to(_app: Application) -> laravel::Result<()> {
+    let (server, _) = home("led").await?;
+    let proxy = proxy_on(&server, None).await?;
+    let shop = service("Shop", "").await?;
+    let notes = service("Notes", "").await?;
+    let mut lan = name(&shop, &proxy, "shop.lan", 8090).await?;
+    let holds = "Port 8090 on home belongs to Shop: its name shop.lan leads there.";
+
+    assert_eq!(against(&notes, 8090).await?.as_deref(), Some(holds));
+    let udp = proxy_ports::finding_for_name(&notes, 8090, Protocol::Udp, None).await?;
+    assert_eq!(udp, None);
+    assert!(is_free(&shop, 8090).await?, "nobody is in his own way");
+    let refusals = async |port: &str| {
+        let mut notes = notes.clone();
+        notes.compose = publishing(port);
+        proxy_ports::refusals(&notes, &notes.stack()?).await
+    };
+    assert_eq!(
+        refusals("8090:80").await?,
+        [format!("{holds} Write 8091:80 under ports of web.")]
+    );
+    // Names lead to the WireGuard address.
+    assert!(refusals("127.0.0.1:8090:80").await?.is_empty());
+
+    update!(lan { port: 8091 }).await?;
+    assert!(is_free(&notes, 8090).await?);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_hubs_own_name_holds_nothing_by_itself(_app: Application) -> laravel::Result<()> {
+    let (server, _) = home("managed").await?;
+    let proxy = proxy_on(&server, None).await?;
+    let shop = service("Shop", "").await?;
+    let notes = service("Notes", "").await?;
+    let mut managed = name(&shop, &proxy, "lab-shop-abc.internal", 8090).await?;
+
+    assert!(!is_free(&notes, 8090).await?);
+    update!(managed { managed: true }).await?;
+    assert!(is_free(&notes, 8090).await?);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_hub_names_what_it_runs_itself(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let (mut server, _) = home("itself").await?;
+    let proxy = proxy_on(&server, Some("192.168.1.5")).await?;
+    let notes = service("Notes", "").await?;
+    create!(ServiceDomain {
+        proxy: &proxy,
+        hostname: "db.example.com",
+        protocol: "tcp",
+        scope: "public",
+        port: 5432,
+        public_port: 5432,
+        target_host: Some("127.0.0.1"),
+    })
+    .await?;
+    create!(S3Destination {
+        name: "s3 on home",
+        endpoint: "http://10.213.7.2:3900",
+        region: "garage",
+        bucket: "backups",
+        access_key: "GK1",
+        secret_key: "secret",
+        server_id: Some(server.id),
+    })
+    .await?;
+    let said = async |service: &Service, port: &str| {
+        let answer = live(&app, &session, service, &publishing(port)).await;
+        let findings = answer["ports"].as_array().unwrap().clone();
+        findings
+            .iter()
+            .map(|finding| {
+                (
+                    finding["severity"].as_str().unwrap().to_owned(),
+                    finding["message"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let error = |message: &str| [("error".to_owned(), message.to_owned())];
+
+    for (port, message) in [
+        (
+            "443:80",
+            "Port 443 on home belongs to the proxy. Write 8443:80 under ports of web.",
+        ),
+        (
+            "53:53/udp",
+            "Port 53/udp on home belongs to the DNS server. Write 5353:53/udp under ports of web.",
+        ),
+        (
+            "192.168.1.5:53:53",
+            "Port 53 on home belongs to the DNS server. Write 192.168.1.5:5353:53 under ports of web.",
+        ),
+        (
+            "5432:5432",
+            "Port 5432 on home belongs to the proxy, for db.example.com. Write 5433:5432 under ports of web.",
+        ),
+        (
+            "3900:3900",
+            "Port 3900 on home belongs to Garage. Write 3901:3900 under ports of web.",
+        ),
+    ] {
+        assert_eq!(said(&notes, port).await, error(message));
+    }
+    // WireGuard listens on the gateway, the others only dial.
+    assert!(said(&notes, "51820:51820/udp").await.is_empty());
+    update!(server { wg_gateway: true }).await?;
+    assert_eq!(
+        said(&notes, "51820:51820/udp").await,
+        error("Port 51820/udp on home belongs to WireGuard. Write 51821:51820/udp under ports of web.")
+    );
+
+    // As it is installed, and nobody looked yet.
+    assert_eq!(
+        said(&notes, "127.0.0.1:8000:80").await,
+        [(
+            "warning".to_owned(),
+            "Port 8000 on home probably belongs to Rizzy Hub.".to_owned()
+        )]
+    );
+    assert!(said(&notes, "8000:80").await.is_empty());
+    let report = json!({ "checks": [], "hub_listens": ["0.0.0.0:8000"], "port_start": 80 });
+    update!(server {
+        preflight: Some(report.to_string())
+    })
+    .await?;
+    assert_eq!(
+        said(&notes, "8000:80").await,
+        error("Port 8000 on home belongs to Rizzy Hub. Write 8001:80 under ports of web.")
+    );
+    assert_eq!(
+        said(&notes, "25:25").await,
+        error(
+            "Port 25 on home needs root: Podman there opens ports from 53 up. If you changed that limit, \
+             check the server again. Write 8025:25 under ports of web."
+        )
+    );
+    assert!(said(&notes, "500:500").await.is_empty(), "with a proxy it works");
+
+    // A Garage he runs as a service himself.
+    let mut store = service("Store", &publishing("3900:3900")).await?;
+    did(&store, "deploy", "succeeded").await?;
+    assert!(said(&store, "3900:3900").await.is_empty());
+    assert_eq!(
+        said(&notes, "3900:3900").await,
+        error("Port 3900 on home belongs to Store. Write 3901:3900 under ports of web.")
+    );
+    store.refresh().await?;
+
+    // On another machine none of it is there.
+    let vps = create!(Server {
+        name: "vps",
+        host: "vps.ports.test",
+        username: "podman",
+        public_key: "",
+        wg_address: Some("10.213.7.3"),
+        preflight: Some(json!({ "checks": [], "port_start": 0 }).to_string()),
+    })
+    .await?;
+    update!(store {
+        server_id: Some(vps.id)
+    })
+    .await?;
+    for port in ["80:80", "53:53/udp", "8000:80", "3900:3900", "51820:1/udp", "5432:1"] {
+        assert!(said(&store, port).await.is_empty(), "{port}");
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn services_of_the_hubs_machine_are_compared_before_it_is_a_server(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let blog = service("Blog", &publishing("8080:80")).await?;
+    let notes = service("Notes", "").await?;
+    let ports = async |port: &str| live(&app, &session, &notes, &publishing(port)).await["ports"].clone();
+
+    assert_eq!(ports("8080:80").await, json!([]));
+    did(&blog, "deploy", "succeeded").await?;
+    assert_eq!(
+        ports("8080:80").await[0]["message"],
+        "Port 8080 on this machine belongs to Blog. Write 8081:80 under ports of web."
+    );
+    assert_eq!(
+        ports("500:80").await[0]["message"],
+        "Port 500 on this machine may need root: Podman usually opens ports from 1024 up only. \
+         Add this machine under Servers, then the hub can check."
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = wiki::hub)]
+async fn a_refused_deploy_touches_nothing_and_leaves_the_status(app: Application) -> laravel::Result<()> {
+    home("refused").await?;
+    let blog = service("Blog", &publishing("8080:80")).await?;
+    did(&blog, "deploy", "succeeded").await?;
+    let notes = installed(&app, "Notes", "8090:80").await?;
+    assert_eq!(notes.deploy().await?.status, "succeeded");
+    let running = notes.about("web", "id");
+    publish(&notes, "8080:80").await?;
+
+    for status in ["running", "stopped"] {
+        if status == "stopped" {
+            let stop = deploys::start(&notes.service().await?, Action::Stop, notes.hub()).await?;
+            assert_eq!(notes.ended(stop.id).await?.status, "succeeded");
+        }
+        let calls = notes.calls().len();
+        let refused = notes.deploy().await?;
+
+        assert_eq!(refused.status, "failed", "{status}");
+        assert!(log(&refused).contains("Port 8080 on home belongs to Blog. Write 8081:80 under ports of web."));
+        assert_eq!(notes.calls().len(), calls, "the engine was not asked");
+        assert_eq!(notes.about("web", "id"), running);
+        assert_eq!(notes.service().await?.status, status);
+    }
+
+    Ok(())
+}
+
+/// The state from before the hub refused this: Notes runs, and Blog, which was deployed later with the
+/// same port, is stopped.
+#[laravel::test(app = wiki::hub)]
+async fn a_running_service_is_redeployed_beside_a_stopped_one_with_its_port(app: Application) -> laravel::Result<()> {
+    home("beside").await?;
+    let notes = installed(&app, "Notes", "8080:80").await?;
+    assert_eq!(notes.deploy().await?.status, "succeeded");
+    let blog = installed(&app, "Blog", "8080:80").await?;
+    let mut saved = blog.service().await?;
+    did(&saved, "deploy", "succeeded").await?;
+    did(&saved, "stop", "succeeded").await?;
+    update!(saved { status: "stopped" }).await?;
+    let redeployed = async |how: &str| {
+        notes.image("web");
+        let good = notes.deploy().await?;
+        assert_eq!(good.status, "succeeded", "{how}: {good:?}");
+        assert!(!log(&good).contains("belongs to"), "{how}: {good:?}");
+        Ok::<_, laravel::Error>(())
+    };
+
+    redeployed("by hand").await?;
+    let image = notes.image("web");
+    let change = ImageChange {
+        image: format!("registry.test/{}-web:latest", notes.service.app_name),
+        from: None,
+        to: format!("sha256:{image}"),
+        version: None,
+    };
+    let service = notes.service().await?;
+    let runs = rollbacks::current(&service).await?.expect("it was deployed").id;
+    let update = deploys::claim_update(&service, runs, BTreeMap::from([("web".to_owned(), change)]))
+        .await?
+        .expect("nothing else is going on");
+    deploys::running(update.id, Action::Deploy, notes.hub()).await?;
+    let update = Deployment::find_or_fail(update.id).await?;
+    assert_eq!(update.status, "succeeded", "{update:?}");
+
+    let refused = blog.deploy().await?;
+    assert_eq!(refused.status, "failed");
+    assert!(
+        log(&refused).contains("Port 8080 on home belongs to Notes. Write 8081:80 under ports of web."),
+        "{refused:?}"
+    );
+    assert_eq!(blog.service().await?.status, "stopped");
+    redeployed("after Blog was refused").await?;
+
+    // While Blog moves to another port, and once that has failed halfway.
+    publish(&blog, "8081:80").await?;
+    blog.put("hold", "^pull");
+    let moving = deploys::start(&blog.service().await?, Action::Deploy, blog.hub()).await?;
+    blog.until_called("pull").await?;
+    redeployed("while Blog is deployed").await?;
+    blog.put("fail", "^start");
+    blog.take("hold");
+    assert_eq!(blog.ended(moving.id).await?.status, "failed");
+    did(&blog.service().await?, "deploy", "failed").await?;
+    redeployed("after Blog failed").await?;
+
+    Ok(())
+}
+
+#[laravel::test(app = wiki::hub)]
+async fn a_stopped_service_that_moves_to_another_port_has_let_go(app: Application) -> laravel::Result<()> {
+    home("moves").await?;
+    let blog = installed(&app, "Blog", "8080:80").await?;
+    assert_eq!(blog.deploy().await?.status, "succeeded");
+    let stop = deploys::start(&blog.service().await?, Action::Stop, blog.hub()).await?;
+    assert_eq!(blog.ended(stop.id).await?.status, "succeeded");
+    let notes = installed(&app, "Notes", "8080:80").await?;
+    let refused = notes.deploy().await?;
+    assert!(log(&refused).contains(STOPPED), "{refused:?}");
+
+    publish(&blog, "8081:80").await?;
+    blog.put("hold", "^pull");
+    let calls = blog.calls().len();
+    let moving = deploys::start(&blog.service().await?, Action::Deploy, blog.hub()).await?;
+    until(async || Ok(blog.calls()[calls..].iter().any(|call| call.starts_with("pull")))).await?;
+    let good = notes.deploy().await?;
+    assert_eq!(good.status, "succeeded", "{good:?}");
+
+    blog.take("hold");
+    assert_eq!(blog.ended(moving.id).await?.status, "succeeded");
+
+    Ok(())
+}
+
+#[laravel::test(app = wiki::hub)]
+async fn a_service_with_the_port_of_a_database_is_still_redeployed(app: Application) -> laravel::Result<()> {
+    home("database").await?;
+    let notes = installed(&app, "Notes", "5432:80").await?;
+    assert_eq!(notes.deploy().await?.status, "succeeded");
+    let garden = create!(Project { name: "Garden" }).await?;
+    create!(Database {
+        project: &garden,
+        name: "main",
+        engine: "postgres",
+        container: "main-abc123",
+        port: 5432,
+        status: "failed",
+    })
+    .await?;
+    let belongs = "Port 5432 on home belongs to the database main.";
+
+    notes.image("web");
+    let good = notes.deploy().await?;
+    assert_eq!(good.status, "succeeded", "{good:?}");
+    assert!(log(&good).contains(&format!("! {belongs}\n")), "{good:?}");
+
+    // Another one never proved it, and neither does this one once it is stopped.
+    let other = installed(&app, "Other", "5432:80").await?;
+    let refused = other.deploy().await?;
+    assert_eq!(refused.status, "failed");
+    assert!(
+        log(&refused).contains(&format!("✗ {belongs} Write 5433:80")),
+        "{refused:?}"
+    );
+    let stop = deploys::start(&notes.service().await?, Action::Stop, notes.hub()).await?;
+    assert_eq!(notes.ended(stop.id).await?.status, "succeeded");
+    assert_eq!(notes.deploy().await?.status, "failed");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_public_port_is_refused_where_a_service_has_it(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let (server, _) = home("public").await?;
+    let proxy = proxy_on(&server, Some("192.168.1.5")).await?;
+    stopped("Blog", &publishing("8080:80")).await?;
+    stopped("Shop", &publishing("0.0.0.0:8070:80")).await?;
+    let notes = service("Notes", "").await?;
+    let raw = async |hostname: &str, public_port: i64| {
+        create!(ServiceDomain {
+            service_id: Some(notes.id),
+            proxy: &proxy,
+            hostname,
+            protocol: "tcp",
+            scope: proxies::scope_for(hostname).slug(),
+            port: 9000,
+            public_port,
+        })
+        .await
+    };
+    let public = raw("play.example.com", 9100).await?;
+    let asked =
+        |port: i64, domain: &ServiceDomain| format!("port=9000&protocol=tcp&public_port={port}&domain={}", domain.uuid);
+    let save = async |domain: &ServiceDomain, port: i64| {
+        app.put(format!("/service-domains/{}", domain.uuid))
+            .with_cookies_from(&session)
+            .from("/hosts")
+            .json(json!({ "port": "9000", "public_port": port }))
+            .await
+    };
+
+    // A public name opens the port on every address.
+    let answer = check(&app, &session, &notes, &asked(8080, &public)).await;
+    assert_eq!(answer["public_finding"]["message"], STOPPED);
+    assert_eq!(answer["public_finding"]["severity"], "error");
+    save(&public, 8080)
+        .await
+        .assert_invalid_messages(&[("public_port", STOPPED)]);
+    let answer = check(&app, &session, &notes, &asked(9100, &public)).await;
+    assert_eq!(answer["public_finding"], Value::Null, "it has that one already");
+    let reserved = check(&app, &session, &notes, &asked(443, &public)).await;
+    assert_eq!(
+        reserved["public_finding"]["message"],
+        "Pick a port other than 22, 53, 80, 443 and 51820."
+    );
+
+    // So does an outside route, which is only told once it is sent.
+    let outside = json!({
+        "hostname": "nas.example.com", "target": "192.168.1.20:9000", "protocol": "tcp", "public_port": 8080
+    });
+    app.post(format!("/proxies/{}/routes", proxy.uuid))
+        .with_cookies_from(&session)
+        .from("/hosts")
+        .json(outside)
+        .await
+        .assert_invalid_messages(&[("public_port", STOPPED)]);
+
+    // On the home network it does without the address where Blog has its port, but not without its own.
+    let lan = raw("play.lan", 9101).await?;
+    let answer = check(&app, &session, &notes, &asked(8080, &lan)).await;
+    assert_eq!(answer["public_finding"], Value::Null);
+    save(&lan, 8080).await.assert_redirect();
+    assert_eq!(ServiceDomain::find_or_fail(lan.id).await?.public_port, 8080);
+    let answer = check(&app, &session, &notes, &asked(8070, &lan)).await;
+    assert!(
+        answer["public_finding"]["message"]
+            .as_str()
+            .is_some_and(|said| said.starts_with("Port 8070 on home belongs to Shop. Shop is stopped")),
+        "{answer}"
+    );
+    save(&lan, 8070)
+        .await
+        .assert_invalid_messages(&[("public_port", "belongs to Shop")]);
+
+    // Where another service's name leads is somebody's, where its own leads isn't in its way.
+    name(&notes, &proxy, "notes.lan", 9200).await?;
+    let garden = service("Garden", "").await?;
+    name(&garden, &proxy, "garden.lan", 9300).await?;
+    save(&public, 9200).await.assert_redirect();
+    assert_eq!(ServiceDomain::find_or_fail(public.id).await?.public_port, 9200);
+    save(&public, 9300).await.assert_invalid_messages(&[(
+        "public_port",
+        "Port 9300 on home belongs to Garden: its name garden.lan leads there.",
+    )]);
+
+    Ok(())
+}
+
+/// What the proxy passes on for another one gives way to a route of its own.
+#[laravel::test]
+async fn a_public_port_may_be_one_that_is_passed_on(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let (server, _) = home("passed").await?;
+    let proxy = proxy_on(&server, Some("192.168.1.5")).await?;
+    let cabin = create!(Server {
+        name: "cabin",
+        host: "cabin.ports.test",
+        username: "podman",
+        public_key: "",
+        wg_address: Some("10.213.7.4"),
+    })
+    .await?;
+    let mut far = proxy_on(&cabin, Some("192.168.50.5")).await?;
+    update!(far {
+        off_wireguard: Some(HeldPorts::default())
+    })
+    .await?;
+    create!(ServiceDomain {
+        proxy: &far,
+        hostname: "far.lan",
+        protocol: "tcp",
+        scope: "lan",
+        port: 25565,
+        public_port: 25565,
+        target_host: Some("127.0.0.1"),
+    })
+    .await?;
+    let notes = service("Notes", "").await?;
+
+    let answer = live(&app, &session, &notes, &publishing("192.168.1.5:25565:80")).await;
+    assert_eq!(
+        answer["ports"][0]["message"],
+        "Port 25565 on home belongs to the proxy, for far.lan. Write 192.168.1.5:25566:80 under ports of web."
+    );
+    let asked = "port=9000&protocol=tcp&public_port=25565&hostname=play.lan";
+    let answer = check(&app, &session, &notes, asked).await;
+    assert_eq!(answer["public_finding"], Value::Null);
+    create!(ServiceDomain {
+        proxy: &proxy,
+        hostname: "near.lan",
+        protocol: "tcp",
+        scope: "lan",
+        port: 25565,
+        public_port: 25565,
+        target_host: Some("127.0.0.1"),
+    })
+    .await?;
+    let answer = check(&app, &session, &notes, asked).await;
+    assert_eq!(
+        answer["public_finding"]["message"],
+        "This proxy already uses that port."
+    );
+
+    Ok(())
+}
+
+/// The proxy opens nothing where the service itself answers on the very port of its name.
+#[laravel::test]
+async fn a_lan_name_whose_service_answers_itself_is_saved(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let (server, machine) = home("itself-there").await?;
+    proxy_on(&server, None).await?;
+    let game = service("Game", &publishing("25565:25565")).await?;
+    did(&game, "deploy", "succeeded").await?;
+    machine.listens("tcp LISTEN 0 4096 10.213.7.2:25565 0.0.0.0:*");
+    let asked = "port=25565&protocol=tcp&hostname=play.lan";
+    let form = |hostname: &str, public_port: i64| json!({ "hostname": hostname, "protocol": "tcp", "port": "25565", "public_port": public_port });
+
+    assert_eq!(check(&app, &session, &game, asked).await["public_finding"], Value::Null);
+    add(&app, &session, &game, form("play.lan", 25565))
+        .await
+        .assert_redirect();
+    let domain = ServiceDomain::query().first_or_fail().await?;
+    assert_eq!((domain.port, domain.public_port), (25565, 25565));
+    domain.delete().await?;
+
+    did(&game, "stop", "succeeded").await?;
+    machine.listens("");
+    assert_eq!(check(&app, &session, &game, asked).await["public_finding"], Value::Null);
+    add(&app, &session, &game, form("play.lan", 25565))
+        .await
+        .assert_redirect();
+    app.assert_database_count("service_domains", 1).await;
+
+    // On any other name's behalf the proxy would open it, where Game has it.
+    let notes = service("Notes", "").await?;
+    let answer = check(
+        &app,
+        &session,
+        &notes,
+        "port=9000&protocol=tcp&public_port=25565&hostname=other.lan",
+    )
+    .await;
+    assert_eq!(answer["public_finding"]["severity"], "error", "{answer}");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_public_port_is_not_judged_without_a_whole_name(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let (server, _) = home("begun").await?;
+    proxy_on(&server, Some("192.168.1.5")).await?;
+    stopped("Blog", &publishing("0.0.0.0:8080:80")).await?;
+    let notes = service("Notes", "").await?;
+    let public = async |asked: &str| check(&app, &session, &notes, asked).await["public_finding"].clone();
+
+    let whole = "port=9000&protocol=tcp&public_port=8080&hostname=db.lan";
+    assert_eq!(public(whole).await["message"], STOPPED);
+    // Left empty it means the service port.
+    let same = check(
+        &app,
+        &session,
+        &notes,
+        "port=8080&protocol=tcp&public_port=&hostname=db.lan",
+    )
+    .await;
+    assert_eq!(same["public_finding"]["message"], STOPPED);
+    for asked in [
+        "port=9000&protocol=tcp&public_port=8080",
+        "port=9000&protocol=tcp&public_port=8080&hostname=db",
+        "port=9000&protocol=tcp&public_port=80800&hostname=db.lan",
+        "port=9000&protocol=http&public_port=8080&hostname=db.lan",
+    ] {
+        assert_eq!(public(asked).await, Value::Null, "{asked}");
+    }
+    for asked in [
+        "port=&protocol=http",
+        "port=web&protocol=http",
+        "port=8080&protocol=sctp",
+    ] {
+        assert_eq!(
+            check(&app, &session, &notes, asked).await,
+            json!({ "finding": null, "public_finding": null }),
+            "{asked}"
+        );
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_compose_file_with_a_taken_port_is_saved(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    home("saved").await?;
+    stopped("Blog", &publishing("8080:80")).await?;
+    let notes = service("Notes", "").await?;
+    let page = format!("/services/{}", notes.uuid);
+
+    app.put(&page)
+        .with_cookies_from(&session)
+        .from(&page)
+        .form([("compose", publishing("8080:80"))])
+        .await
+        .assert_redirect();
+    assert_eq!(Service::find_or_fail(notes.id).await?.compose, publishing("8080:80"));
+    app.get(&page)
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .equals("stack.warnings", json!([]))
+        .equals("stack.ports.0.severity", "error")
+        .equals(
+            "stack.ports.0.message",
+            format!("{STOPPED} Write 8081:80 under ports of web."),
+        );
+
+    Ok(())
+}
+
+/// Two services were given the same port before the hub refused that.
+#[laravel::test]
+async fn a_domain_that_keeps_its_port_can_still_be_edited(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let (server, _) = home("kept").await?;
+    let proxy = proxy_on(&server, None).await?;
+    stopped("Blog", &publishing("8080:80")).await?;
+    let notes = service("Notes", "").await?;
+    let lan = name(&notes, &proxy, "notes.lan", 8080).await?;
+    let save = async |port: &str| {
+        app.put(format!("/service-domains/{}", lan.uuid))
+            .with_cookies_from(&session)
+            .from("/hosts")
+            .json(json!({ "port": port, "middlewares": ["builtin:security-headers"] }))
+            .await
+    };
+
+    let answer = check(
+        &app,
+        &session,
+        &notes,
+        &format!("port=8080&protocol=http&domain={}", lan.uuid),
+    )
+    .await;
+    assert_eq!(answer["finding"]["severity"], "warning");
+    assert_eq!(answer["finding"]["message"], STOPPED);
+    save("8080").await.assert_redirect();
+    let hosts = app.get("/hosts").with_cookies_from(&session).await;
+    let said = json!(hosts.assert_inertia().page())["flash"]["toast"].clone();
+    assert!(said.as_str().is_some_and(|said| said.contains(STOPPED)), "{said}");
+
+    save("8090").await.assert_redirect();
+    save("8080").await.assert_invalid_messages(&[("port", STOPPED)]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_live_answer_says_nothing_of_the_environment(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    home("secret").await?;
+    let mut blog = service("Blog", &publishing("${PORT}:80")).await?;
+    update!(blog {
+        env: Some("PORT=8080\nPASSWORD=of-the-neighbour\n")
+    })
+    .await?;
+    did(&blog, "deploy", "succeeded").await?;
+    let notes = service("Notes", "").await?;
+    let compose = format!(
+        "{}    environment:\n      PASSWORD: '${{PASSWORD}}'\n",
+        publishing("${PORT}:80")
+    );
+    let asked = async |compose: &str| -> Value {
+        app.post(format!("/services/{}/compose-edits", notes.uuid))
+            .with_cookies_from(&session)
+            .json(json!({ "change": "none", "compose": compose, "env": "PORT=8080\nPASSWORD=correct-horse\n" }))
+            .await
+            .assert_ok()
+            .json()
+    };
+
+    let answer = asked(&compose).await;
+    assert_eq!(
+        answer["ports"][0]["message"],
+        "Port 8080 on home belongs to Blog. Port 8081 is free: change it in the environment."
+    );
+    assert!(!answer["ports"].to_string().contains("correct-horse"));
+    assert!(!answer.to_string().contains("of-the-neighbour"));
+    let mut broken = asked(&format!("{compose}  [broken: correct-horse")).await;
+    assert_eq!(broken["ports"], json!([]));
+    // The two texts come back as they were sent, and nothing else quotes them.
+    let sent = broken.as_object_mut().unwrap();
+    sent.remove("compose");
+    sent.remove("env");
+    assert!(!broken.to_string().contains("correct-horse"), "{broken}");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn asking_about_a_port_does_not_keep_the_hub_unlocked(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let notes = service("Notes", "").await?;
+    let asked = |is_poll: bool| {
+        let request = app
+            .get(format!("/services/{}/port-checks?port=8080&protocol=http", notes.uuid))
+            .with_cookies_from(&session);
+        if is_poll {
+            request.header("X-Hub-Poll", "1")
+        } else {
+            request
+        }
+    };
+
+    app.travel(40.minutes());
+    asked(false).await.assert_ok();
+    app.travel(40.minutes());
+    asked(true).await.assert_ok();
+    app.travel(21.minutes());
+    asked(true).await.assert_status(403);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_domain_of_another_service_is_not_found(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let (server, _) = home("foreign").await?;
+    let proxy = proxy_on(&server, None).await?;
+    let (blog, notes) = (service("Blog", "").await?, service("Notes", "").await?);
+    let lan = name(&blog, &proxy, "blog.lan", 8080).await?;
+    let ask = |service: &Service, domain: &str| {
+        let path = format!(
+            "/services/{}/port-checks?port=8080&protocol=http&domain={domain}",
+            service.uuid
+        );
+        app.get(path).with_cookies_from(&session)
+    };
+
+    ask(&blog, &lan.uuid.to_string()).await.assert_ok();
+    ask(&notes, &lan.uuid.to_string()).await.assert_status(404);
+    ask(&notes, "8d1a2f8e-0000-7000-8000-000000000000")
+        .await
+        .assert_status(404);
+
+    Ok(())
+}
+
+/// The severity is not the browser's to guess.
+#[laravel::test]
+async fn a_deploy_is_refused_for_errors_alone(_app: Application) -> laravel::Result<()> {
+    home("doubt").await?;
+    let mut notes = service("Notes", "").await?;
+    notes.compose = "services:\n  web:\n    image: x\n    ports: ['500:500', '8080:1', '8080:2']\n".into();
+    let stack = Stack::parse("notes", &notes.compose, &BTreeMap::new())?;
+
+    let findings = proxy_ports::findings(&notes, &stack, &notes.compose).await?;
+    let severities: Vec<Severity> = findings.iter().map(|finding| finding.severity).collect();
+    assert_eq!(severities, [Severity::Warning, Severity::Error]);
+    assert_eq!(
+        proxy_ports::refusals(&notes, &stack).await?,
+        ["Port 8080 is published twice by web. Write 8081:2 under ports of web."]
+    );
+
+    Ok(())
+}

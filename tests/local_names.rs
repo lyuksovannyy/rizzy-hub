@@ -696,8 +696,8 @@ async fn a_port_has_one_holder_on_a_machine(app: Application) -> laravel::Result
         compose: publishing,
     })
     .await?;
-    let refusals = async || proxy_ports::refusals(&service.stack()?, service.server_id).await;
-    let refusal = "Port 5432 belongs to the proxy on home for db.lan. Write 5433:5432 under ports of db.";
+    let refusals = async || proxy_ports::refusals(&service, &service.stack()?).await;
+    let refusal = "Port 5432 on home belongs to the proxy, for db.lan. Write 5433:5432 under ports of db.";
 
     // Before a push nobody has the port, and a service that was never deployed has no claim to it.
     assert!(refusals().await?.is_empty());
@@ -716,6 +716,56 @@ async fn a_port_has_one_holder_on_a_machine(app: Application) -> laravel::Result
     assert!(at_home.routes().contains("address: 192.168.1.5:5432/tcp"));
     assert!(!at_home.routes().contains("10.213.7.2:5432"));
     assert!(refusals().await?.is_empty());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_port_a_stopped_service_let_go_is_served_on_wireguard(app: Application) -> laravel::Result<()> {
+    let (mut home, at_home) = proxy_on("home", "let-go", "10.213.7.2", Some("192.168.1.5")).await?;
+    route(&home, "db.lan", "tcp", 5432).await?;
+    let project = create!(Project { name: "Lab" }).await?;
+    let publishing = "services:\n  db:\n    image: x\n    ports: ['5432:5432']\n";
+    let mut blog = create!(Service {
+        project: &project,
+        server_id: Some(home.server_id),
+        name: "Blog",
+        app_name: "blog",
+        compose: publishing,
+    })
+    .await?;
+    let on_wireguard = "address: 10.213.7.2:5432/tcp";
+    let stop = async || {
+        create!(Deployment {
+            service: &blog,
+            server_id: blog.server_id,
+            action: "stop",
+            status: "succeeded",
+        })
+        .await
+    };
+
+    was_deployed(&blog, publishing).await?;
+    stop().await?;
+    let notes = proxies::sync(&hub(&app), &mut home).await?.unwrap();
+    assert!(
+        notes.contains("! db.lan answers on the LAN only: Blog publishes TCP port 5432 on the WireGuard address"),
+        "{notes}"
+    );
+    assert!(!at_home.routes().contains(on_wireguard));
+
+    update!(blog {
+        compose: publishing.replace("5432:", "5433:")
+    })
+    .await?;
+    let notes = proxies::sync(&hub(&app), &mut home).await?.unwrap();
+    assert!(!notes.contains("Blog"), "{notes}");
+    assert!(at_home.routes().contains(on_wireguard));
+
+    // One that runs lets go of nothing before its deploy.
+    was_deployed(&blog, publishing).await?;
+    proxies::sync(&hub(&app), &mut home).await?.unwrap();
+    assert!(!at_home.routes().contains(on_wireguard));
 
     Ok(())
 }
