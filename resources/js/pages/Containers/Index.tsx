@@ -16,6 +16,7 @@ import {
     Waiting,
 } from '@/components/containers/fleet';
 import type { Fleet, Placed } from '@/components/containers/fleet';
+import { stackNote, troubled } from '@/components/containers/stackNote';
 import OwnerName, { ownerLabel } from '@/components/containers/OwnerName';
 import Breakable from '@/components/ui/Breakable';
 import Button from '@/components/ui/Button';
@@ -34,8 +35,6 @@ import type { Container, Machine, Owner } from '@/types/containers';
 type Row = Placed<Container>;
 type Action = 'start' | 'stop' | 'restart' | 'remove';
 
-/** These need a look: they lead the list, and their stack's header says so. */
-const troubled = ['dead', 'failed', 'unhealthy', 'missing', 'restarting'];
 const isUp = (row: Row) => ['running', 'starting', 'unhealthy', 'restarting', 'paused'].includes(row.status);
 
 const pageOf = (row: Row, page: 'logs' | 'terminal') =>
@@ -160,9 +159,9 @@ function groupingsFor({ rows, machines, failed }: Fleet<Container>): ListGroupin
         if (row.owner && row.owner.kind !== 'hub')
             stacks.set(stackKey(row), { owner: row.owner, machine: row.machine });
     }
-    const troubles = new Map<string, Row[]>();
+    const troubles = new Map<string, string[]>();
     for (const row of rows.filter(({ status }) => troubled.includes(status))) {
-        troubles.set(stackKey(row), [...(troubles.get(stackKey(row)) ?? []), row]);
+        troubles.set(stackKey(row), [...(troubles.get(stackKey(row)) ?? []), row.status]);
     }
     const kinds: Owner['kind'][] = ['service', 'database', 'compose', 'removed'];
     const ordered = [...stacks].sort(
@@ -208,21 +207,7 @@ function groupingsFor({ rows, machines, failed }: Fleet<Container>): ListGroupin
                     label
                 );
             },
-            detail: ({ key }) => {
-                const stack = stacks.get(key);
-                const ill = troubles.get(key) ?? [];
-                return (
-                    <span className="inline-flex flex-wrap items-center gap-x-4 gap-y-1">
-                        {troubled
-                            .map((status) => ({ status, count: ill.filter((row) => row.status === status).length }))
-                            .filter(({ count }) => count > 0)
-                            .map(({ status, count }) => (
-                                <Status key={status} value={status} detail={String(count)} />
-                            ))}
-                        {stack?.owner.kind === 'compose' && !stack.owner.href && 'Compose project'}
-                    </span>
-                );
-            },
+            detail: ({ key }) => stackNote(stacks.get(key)?.owner, troubles.get(key) ?? []),
             link: ({ key }) => {
                 const owner = stacks.get(key)?.owner;
                 return (
