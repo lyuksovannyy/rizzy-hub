@@ -13,10 +13,14 @@ function DialogClose(props: DialogPrimitive.Close.Props) {
 /** The viewport's `p-4`. */
 const GAP = 16;
 
+/** What the reader does in a dialog. The code editor sends no `input`. */
+const acts = ['input', 'keydown', 'pointerdown', 'click'] as const;
+
 /**
- * Keeps the top of a dialog where it is once something was typed or chosen in it, so that a line under a
+ * Keeps the top of a dialog where it is once something was typed or pressed in it, so that a line under a
  * field doesn't move the field. Until then it is centred, however late its content comes. It goes up only as
- * far as its end would leave the window, and a window of another height centres it again.
+ * far as its end would leave the window, not where it is too high for that anyway, and a window of another
+ * height centres it again.
  */
 export function holdTop(viewport: HTMLElement | null) {
     const popup = viewport?.querySelector<HTMLElement>('[data-slot="dialog-content"]');
@@ -28,19 +32,24 @@ export function holdTop(viewport: HTMLElement | null) {
         const isSameWindow = room === viewport.clientHeight;
         room = viewport.clientHeight;
         const lowest = room - GAP - popup.offsetHeight;
-        popup.style.marginBlock = isHeld && isSameWindow ? `${Math.max(0, Math.min(top, lowest) - GAP)}px auto` : '';
+        const held = lowest < GAP ? top : Math.min(top, lowest);
+        popup.style.marginBlock = isHeld && isSameWindow ? `${held - GAP}px auto` : '';
         // Where it is laid out, whatever scale it is drawn at while it opens.
         top = popup.offsetTop;
     });
     const hold = () => {
+        if (isHeld) return;
         isHeld = true;
+        top = popup.offsetTop;
+        // Before it grows: whoever scrolls to what just came measures it where it stays.
+        popup.style.marginBlock = `${top - GAP}px auto`;
     };
     observer.observe(viewport);
     observer.observe(popup);
-    popup.addEventListener('input', hold, true);
+    acts.forEach((act) => popup.addEventListener(act, hold, true));
     return () => {
         observer.disconnect();
-        popup.removeEventListener('input', hold, true);
+        acts.forEach((act) => popup.removeEventListener(act, hold, true));
     };
 }
 
