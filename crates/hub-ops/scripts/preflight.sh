@@ -12,6 +12,9 @@ info user "$USER_NAME"
 info uid "$USER_ID"
 info hostname "$(hostname 2>/dev/null || cat /etc/hostname 2>/dev/null)"
 
+# The lowest port a program without root may open, which is what a rootless engine is held to.
+[ -r /proc/sys/net/ipv4/ip_unprivileged_port_start ] && info port_start "$(cat /proc/sys/net/ipv4/ip_unprivileged_port_start)"
+
 # The address the machine is known by on its own network: the source of its default route,
 # never a WireGuard or container interface.
 if command -v ip >/dev/null 2>&1; then
@@ -61,6 +64,8 @@ if command -v podman >/dev/null 2>&1; then
             netavark*) say names warn "containers can't find each other by name: aardvark-dns is not installed" ;;
         esac
     fi
+    # Where the hub itself listens, one line for each address. Nothing on a machine without it.
+    podman port rizzy-hub 2>/dev/null | sed 's/.* -> //' | while read -r at; do info hub_listens "$at"; done
 else
     say podman fail "Podman is not installed"
 fi
@@ -120,6 +125,13 @@ else
         say docker fail "Docker $docker_version is too old; 25 or newer is needed"
     fi
     say access ok "$USER_NAME can run docker"
+    # By its exit code: without a daemon it still prints "[]".
+    if options=$(docker info --format '{{.SecurityOptions}}' 2>/dev/null); then
+        case "$options" in
+            *rootless*) info docker_mode rootless ;;
+            *) info docker_mode root ;;
+        esac
+    fi
     if ! command -v systemctl >/dev/null 2>&1; then
         say boot warn "no systemd; check that Docker starts after a reboot"
     elif systemctl is-enabled docker.service >/dev/null 2>&1; then
