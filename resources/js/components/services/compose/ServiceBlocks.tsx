@@ -25,15 +25,20 @@ const titleOf = ({ service, display }: ComposeBlock) => display.name || service;
 
 const updateLabels = { off: 'Off', same_tag: 'Same tag', patch: 'Patch versions' } as const;
 
-/** What a deploy can tell without a health check. Said as a fact: it is a choice, not a fault. */
+/** Said as a fact: it is a choice, not a fault. What it means for a deploy stands once, over the cards. */
 const checkNotes: Record<BlockCheck, string | null> = {
     in_file: null,
     not_needed: null,
-    missing: 'No health check in the file. Unless its image has one, a deploy can only tell that it starts.',
-    no_test:
-        'Its healthcheck names no test, so the hub ignores it. Unless its image has one, a deploy can only tell that it starts.',
-    off: 'Health check switched off. A deploy can only tell that it starts.',
+    missing: 'No health check in the file',
+    no_test: 'Its healthcheck names no test, so the hub ignores it',
+    off: 'Health check switched off',
 };
+
+/** What stands over the cards. */
+export const aboutBlocks = (blocks: ComposeBlock[]) =>
+    blocks.some(({ check }) => checkNotes[check])
+        ? 'A change here is written into the Compose file. Without a health check, in the file or in its image, a deploy can only tell that a service starts.'
+        : 'A change here is written into the Compose file.';
 
 const kindOf = ({ engine }: ComposeBlock) => (engine ? 'database' : 'application');
 
@@ -158,7 +163,7 @@ export default function ServiceBlocks({
                     read.stale
                         ? 'Fix the file to refresh the services.'
                         : read.blocks.length > 0
-                          ? 'A change here is written into the Compose file.'
+                          ? aboutBlocks(read.blocks)
                           : 'None yet. Write the Compose file, or start with a database.'
                 }
                 actions={addButton}

@@ -1,5 +1,6 @@
 import Icon from '@/components/ui/Icon';
 import { useCopy } from '@/lib/clipboard';
+import { cn } from '@/lib/utils';
 
 /** A command or key to paste elsewhere, with a copy button. */
 export default function CopyBlock({
@@ -8,15 +9,23 @@ export default function CopyBlock({
     className = '',
 }: {
     text: string;
-    /** Copies the space around it too, where an indent means something. */
+    /** Where an indent means something: copies the space around it too, and scrolls instead of breaking a line. */
     exact?: boolean;
     className?: string;
 }) {
     const [copied, copy] = useCopy();
 
     return (
-        <div className={`relative ${className}`}>
-            <pre className="overflow-x-auto rounded-lg border border-line bg-code p-3 pr-12 font-mono text-xs break-all whitespace-pre-wrap text-fg">
+        // The frame keeps room for the button, so a line that scrolls ends before it.
+        <div className={cn('relative rounded-lg border border-line bg-code pr-11', className)}>
+            <pre
+                // One that scrolls is reached with the keyboard too.
+                tabIndex={exact ? 0 : undefined}
+                className={cn(
+                    'overflow-x-auto rounded-lg py-3 pl-3 font-mono text-xs text-fg',
+                    exact ? 'whitespace-pre' : 'break-all whitespace-pre-wrap',
+                )}
+            >
                 {text}
             </pre>
             <button

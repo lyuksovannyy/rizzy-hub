@@ -4,7 +4,7 @@ import { expect, test, vi } from 'vite-plus/test';
 
 import { addedNote } from '@/components/services/compose/AddDatabase';
 import { countVariables, withVariables } from '@/components/services/compose/EnvironmentText';
-import { BlockCard, isMixed } from '@/components/services/compose/ServiceBlocks';
+import { aboutBlocks, BlockCard, isMixed } from '@/components/services/compose/ServiceBlocks';
 import { isRetyped, portsAfter, runSteps, stepsOf } from '@/components/services/compose/blockSteps';
 import type { Step } from '@/components/services/compose/blockSteps';
 import { unsetIn } from '@/components/services/compose/ComposeText';
@@ -208,7 +208,7 @@ test('a file with several applications and databases is grouped by kind, a small
     expect(isMixed([block, block, block, block])).toBe(false);
 });
 
-test('a card says what a deploy can tell without a health check, and nothing where one is not needed', () => {
+test('a card says that a health check is missing, and what that means stands once over the cards', () => {
     const said = (check: ComposeBlock['check']) => {
         const card = createElement(BlockCard, { block: { ...block, check }, actions: null });
         return /No health check[^<]*|Health check[^<]*|Its healthcheck[^<]*/.exec(renderToStaticMarkup(card))?.[0];
@@ -216,13 +216,13 @@ test('a card says what a deploy can tell without a health check, and nothing whe
 
     expect(said('in_file')).toBeUndefined();
     expect(said('not_needed')).toBeUndefined();
-    expect(said('missing')).toBe(
-        'No health check in the file. Unless its image has one, a deploy can only tell that it starts.',
-    );
-    expect(said('no_test')).toBe(
-        'Its healthcheck names no test, so the hub ignores it. Unless its image has one, a deploy can only tell that it starts.',
-    );
-    expect(said('off')).toBe('Health check switched off. A deploy can only tell that it starts.');
+    expect(said('missing')).toBe('No health check in the file');
+    expect(said('no_test')).toBe('Its healthcheck names no test, so the hub ignores it');
+    expect(said('off')).toBe('Health check switched off');
+
+    const meaning = 'a deploy can only tell that a service starts';
+    expect(aboutBlocks([block])).not.toContain(meaning);
+    expect(aboutBlocks([block, { ...block, check: 'missing' }, { ...block, check: 'off' }])).toContain(meaning);
 });
 
 test('an example of a health check keeps its indent and asks to take the old one out first', () => {
@@ -231,6 +231,6 @@ test('an example of a health check keeps its indent and asks to take the old one
         renderToStaticMarkup(createElement(CheckExample, { example, replaces, onClose: () => {} }));
 
     expect(shown(false)).toContain(example);
-    expect(shown(false)).toContain('paste it at the end of the text below.</p>');
-    expect(shown(true)).toContain('the text below. Remove the healthcheck that is there first.</p>');
+    expect(shown(false)).toContain('paste it at the end of the text above.</p>');
+    expect(shown(true)).toContain('the text above. Remove the healthcheck that is there first.</p>');
 });

@@ -2,7 +2,8 @@ import { afterEach, beforeEach, expect, test, vi } from 'vite-plus/test';
 
 import LiveEditor from '@/components/services/compose/LiveEditor';
 import PortFindings from '@/components/services/compose/PortFindings';
-import ServiceBlockDialog from '@/components/services/compose/ServiceBlockDialog';
+import ServiceBlockDialog, { CheckExample } from '@/components/services/compose/ServiceBlockDialog';
+import Button from '@/components/ui/Button';
 import { Autocomplete } from '@/components/ui/base/autocomplete';
 import { postJson } from '@/lib/http';
 import { elementsIn, stage } from '@/test/stage';
@@ -62,12 +63,12 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
-function dialog(ports: PortFinding[] = []) {
+function dialog(ports: PortFinding[] = [], opened = block) {
     const draw = stage(() =>
         ServiceBlockDialog({
             service: 'blog',
-            block,
-            blocks: [block],
+            block: opened,
+            blocks: [opened],
             ports,
             compose: free,
             texts: { compose: free, env: '' },
@@ -81,6 +82,8 @@ function dialog(ports: PortFinding[] = []) {
     const said = () => propsOf(PortFindings).findings.map(({ port }: PortFinding) => port);
     return {
         said,
+        parts: () => elementsIn(draw()),
+        versionField: () => propsOf(Autocomplete),
         marks: () => propsOf(LiveEditor).marks,
         type: (text: string) => {
             propsOf(LiveEditor).onChange(text);
@@ -131,16 +134,57 @@ test('a text the hub did not answer about is asked about again', async () => {
 
 test('a text typed again while it was being read is asked about again', async () => {
     let answer: () => void = () => {};
-    const asked = vi.mocked(postJson).getMockImplementation()!;
-    vi.mocked(postJson).mockImplementationOnce(async (...sent) => {
+    // What comes back first is about another text, so nothing of it may be taken.
+    vi.mocked(postJson).mockImplementationOnce(async () => {
         await new Promise<void>((resolve) => (answer = resolve));
-        return asked(...sent);
+        return { compose: 'old', env: '', blocks: [block], warnings: [], ports: [twice], error: null, note: null };
     });
     const { type, wait } = dialog();
     type(taken);
     await wait(600);
     type(`${taken}#`);
-    type(taken);
     answer();
+    expect(await wait(0)).toEqual([]);
+    type(taken);
     expect(await wait(600)).toEqual([80]);
+    expect(postJson).toHaveBeenCalledTimes(2);
+});
+
+test('an emptied version holds back the details, not the text beside them', async () => {
+    const { type, version, wait, versionField } = dialog([finding]);
+    version('');
+    type(`${free}# 1`);
+    expect(await wait(600)).toEqual([]);
+    expect(vi.mocked(postJson).mock.calls.map(([, sent]) => (sent as { change: string }).change)).toEqual(['block']);
+    expect(versionField().value).toBe('');
+    type(taken);
+    expect(await wait(600)).toEqual([80]);
+    await wait(20000);
+    expect(postJson).toHaveBeenCalledTimes(2);
+});
+
+test('a version longer than the hub takes cannot be typed', () => {
+    expect(dialog().versionField().maxLength).toBe(64);
+});
+
+test('the health check example stays under the text until it is closed', async () => {
+    const { type, wait, parts } = dialog([], { ...block, check: 'missing', check_example: '  healthcheck:' });
+    const button = () =>
+        parts().find(({ type, props }) => type === Button && props['aria-expanded'] !== undefined)?.props;
+    const example = () => parts().find(({ type }) => type === CheckExample)?.props;
+    expect(button().children).toBe('Health check example');
+    expect(example()).toBeUndefined();
+
+    button().onClick();
+    expect(example()).toMatchObject({ example: '  healthcheck:', replaces: false });
+    const order = parts().map(({ type }) => type);
+    expect(order.indexOf(CheckExample)).toBeGreaterThan(order.indexOf(PortFindings));
+
+    // Pasted: the hub reads a check now, so there is no example any more.
+    type(`${free}  healthcheck:`);
+    await wait(600);
+    expect(example()).toBeDefined();
+    example().onClose();
+    expect(example()).toBeUndefined();
+    expect(button()).toBeUndefined();
 });

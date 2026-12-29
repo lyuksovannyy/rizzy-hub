@@ -157,7 +157,8 @@ export default function ServiceBlockDialog({
     const [reported, setReported] = useState(ports);
     const editor = useRef<EditorHandle>(null);
     const [sending, setSending] = useState(false);
-    const [showsCheck, setShowsCheck] = useState(false);
+    /** The health check that is shown to be copied: as it was when it was opened, for the paste goes into the text. */
+    const [example, setExample] = useState<{ text: string; replaces: boolean } | null>(null);
     const checkButton = useRef<HTMLButtonElement>(null);
     const checkExample = useRef<HTMLFieldSetElement>(null);
 
@@ -228,7 +229,10 @@ export default function ServiceBlockDialog({
     useEffect(() => {
         const fields = JSON.parse(changes) as Partial<Details>;
         const isChanged = Object.keys(fields).length > 0;
-        if (sending || texts.compose !== compose || isVersionMissing(fields) || (!retyped && !isChanged)) return;
+        // The hub would leave an emptied version as it was, so the details wait; the text beside them doesn't.
+        const isHeld = isVersionMissing(fields);
+        const sendsDetails = isChanged && !isHeld;
+        if (sending || texts.compose !== compose || (!retyped && !sendsDetails)) return;
         let current = true;
         const asked = `${changes}\n${text}`;
         if (tried.current === asked) return;
@@ -238,7 +242,7 @@ export default function ServiceBlockDialog({
                     (compose, step) => composeEdit(service, { compose, env: texts.env }, step, { [POLL_HEADER]: '1' }),
                     compose,
                     work,
-                    stepsOf(name, text, given, isChanged ? [{ change: 'details', service: name, ...fields }] : []),
+                    stepsOf(name, text, given, sendsDetails ? [{ change: 'details', service: name, ...fields }] : []),
                     () => {},
                 )
                     .then((ran) => {
@@ -252,7 +256,7 @@ export default function ServiceBlockDialog({
                         const next = read.text;
                         setWork(answer);
                         setGiven(next);
-                        setTyped((current) => stillTyped(current, typed, fields, read, retyped));
+                        if (!isHeld) setTyped((current) => stillTyped(current, typed, fields, read, retyped));
                         if (!isRetyped(next, text)) return;
                         setText(next);
                         setRevision((count) => count + 1);
@@ -294,6 +298,13 @@ export default function ServiceBlockDialog({
             Object.keys(details).length > 0 ? [{ change: 'details', service: name, ...details } as const] : [];
         const answer = await run('details', changes);
         if (answer) onDone(answer);
+    };
+
+    const closeExample = () => {
+        flushSync(() => setExample(null));
+        // Once a check was pasted there is nothing left to show, and its button is gone too.
+        if (checkButton.current) checkButton.current.focus();
+        else editor.current?.focus();
     };
 
     const problem = (at: 'block' | 'details' | 'volume') =>
@@ -341,6 +352,7 @@ export default function ServiceBlockDialog({
                         <Autocomplete
                             id={versionId}
                             value={shown.version}
+                            maxLength={64}
                             disabled={block.version_reason !== null}
                             placeholder={block.version_reason ? '' : (block.version ?? 'latest')}
                             aria-invalid={error?.at === 'version' ? true : undefined}
@@ -412,35 +424,28 @@ export default function ServiceBlockDialog({
                 {problem('volume')}
 
                 <div className="space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
+                    {/* As high without its button, or the editor would move when a pasted check takes that away. */}
+                    <div className="flex min-h-7 flex-wrap items-center justify-between gap-3 pointer-coarse:min-h-11">
                         <h3 className="text-sm font-medium">Its part of the Compose file</h3>
-                        {block.check_example && !showsCheck && (
+                        {(block.check_example || example) && (
                             <Button
                                 ref={checkButton}
                                 type="button"
                                 variant="ghost"
                                 size="sm"
-                                icon="add"
+                                aria-expanded={example !== null}
                                 onClick={() => {
-                                    flushSync(() => setShowsCheck(true));
+                                    const { check, check_example } = block;
+                                    if (example) return closeExample();
+                                    if (!check_example) return;
+                                    flushSync(() => setExample({ text: check_example, replaces: check !== 'missing' }));
                                     checkExample.current?.focus();
                                 }}
                             >
-                                Add a health check
+                                Health check example
                             </Button>
                         )}
                     </div>
-                    {block.check_example && showsCheck && (
-                        <CheckExample
-                            ref={checkExample}
-                            example={block.check_example}
-                            replaces={block.check !== 'missing'}
-                            onClose={() => {
-                                flushSync(() => setShowsCheck(false));
-                                checkButton.current?.focus();
-                            }}
-                        />
-                    )}
                     <div>
                         <LiveEditor
                             text={text}
@@ -467,6 +472,15 @@ export default function ServiceBlockDialog({
                         />
                     </div>
                     {problem('block')}
+                    {/* Under the text it goes into, which stays where it is. */}
+                    {example && (
+                        <CheckExample
+                            ref={checkExample}
+                            example={example.text}
+                            replaces={example.replaces}
+                            onClose={closeExample}
+                        />
+                    )}
                 </div>
 
                 <div className="flex justify-end gap-2">
@@ -496,11 +510,16 @@ export function CheckExample({
     const id = useId();
 
     return (
-        <fieldset ref={ref} tabIndex={-1} aria-describedby={id} className="space-y-3 border-l-2 border-line py-1 pl-4">
-            <legend className="sr-only">Add a health check</legend>
+        <fieldset
+            ref={ref}
+            tabIndex={-1}
+            aria-describedby={id}
+            className="min-w-0 space-y-3 border-l-2 border-line py-1 pl-4"
+        >
+            <legend className="sr-only">Health check example</legend>
             <p id={id} className="max-w-prose text-sm text-fg-muted">
                 With a health check the hub keeps the old version until the new one is healthy. Copy this, change it to
-                fit, and paste it at the end of the text below.
+                fit, and paste it at the end of the text above.
                 {replaces && ' Remove the healthcheck that is there first.'}
             </p>
             <CopyBlock text={example} exact />
