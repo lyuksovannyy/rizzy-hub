@@ -5,7 +5,8 @@ import { expect, test, vi } from 'vite-plus/test';
 import { addedNote } from '@/components/services/compose/AddDatabase';
 import { countVariables, withVariables } from '@/components/services/compose/EnvironmentText';
 import { BlockCard, isMixed } from '@/components/services/compose/ServiceBlocks';
-import { isRetyped, runSteps, stepsOf } from '@/components/services/compose/blockSteps';
+import { isRetyped, portsAfter, runSteps, stepsOf } from '@/components/services/compose/blockSteps';
+import type { Step } from '@/components/services/compose/blockSteps';
 import { unsetIn } from '@/components/services/compose/ComposeText';
 import {
     changedDetails,
@@ -16,7 +17,7 @@ import {
     stillTyped,
 } from '@/components/services/compose/ServiceBlockDialog';
 import { readAfter, readCurrent } from '@/components/services/compose/useComposeBlocks';
-import { portsOf } from '@/components/services/compose/PortFindings';
+import { blockLineOf, portsOf } from '@/components/services/compose/PortFindings';
 import type { ComposeAnswer, ComposeBlock } from '@/types/compose';
 import type { PortFinding } from '@/types/ports';
 
@@ -80,6 +81,20 @@ test('a port two services publish is said in both', () => {
     expect(portsOf('web', [taken, twice])).toEqual([taken, twice]);
     expect(portsOf('api', [taken, twice])).toEqual([twice]);
     expect(portsOf('db', [taken, twice])).toEqual([]);
+    // On the line of the one that publishes it, which the other's part doesn't have.
+    expect(blockLineOf('api', twice)).toBe(4);
+    expect(blockLineOf('web', twice)).toBeNull();
+});
+
+test('only a refused text silences its ports, not a refused detail beside it', () => {
+    const took = { ...answer, ports: [taken] };
+    const refused = (step: Step) => ({ step, reason: 'No.' });
+
+    expect(portsAfter({ answer: took, refused: null })).toEqual([taken]);
+    expect(portsAfter({ answer: took, refused: refused({ change: 'details', service: 'web' }) })).toEqual([taken]);
+    expect(portsAfter({ answer: took, refused: refused({ change: 'block', service: 'web', block: '' }) })).toEqual([]);
+    // Nothing was typed into the text, so what was said of it stands.
+    expect(portsAfter({ answer: null, refused: refused({ change: 'details', service: 'web' }) })).toBeNull();
 });
 
 test('only details that were changed are sent, and an emptied one is sent empty', () => {

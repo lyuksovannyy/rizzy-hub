@@ -1,5 +1,6 @@
 import { plainBreaks } from '@/lib/editorLines';
 import type { ComposeAnswer, ComposeChange } from '@/types/compose';
+import type { PortFinding } from '@/types/ports';
 
 export type Step = Exclude<ComposeChange, { change: 'none' }>;
 
@@ -12,17 +13,27 @@ export const stepsOf = (service: string, text: string, given: string, changes: S
     ...changes,
 ];
 
+interface Ran {
+    /** What the last step made that was taken. Null when there was none. */
+    answer: ComposeAnswer | null;
+    refused: { step: Step; reason: string } | null;
+}
+
 /**
- * Runs the steps one after the other, each on what the last one made of the file, and stops at the
- * first that is refused. Null when there was none.
+ * What is against the ports of the text once the steps ran, or null where they tell nothing new. A text
+ * the hub refused has no findings; one it took has them, also when a detail beside it was refused.
  */
+export const portsAfter = ({ answer, refused }: Ran): PortFinding[] | null =>
+    refused?.step.change === 'block' ? [] : (answer?.ports ?? null);
+
+/** Runs the steps one after the other, each on what the last one made of the file, and stops at the first that is refused. */
 export async function runSteps(
     ask: (compose: string, step: Step) => Promise<ComposeAnswer>,
     compose: string,
     done: ComposeAnswer | null,
     steps: Step[],
     onDone: (answer: ComposeAnswer) => void,
-): Promise<{ answer: ComposeAnswer | null; refused: { step: Step; reason: string } | null }> {
+): Promise<Ran> {
     let answer = done;
     for (const step of steps) {
         const next = await ask(answer?.compose ?? compose, step);

@@ -10,6 +10,10 @@ const inOrder = (findings: PortFinding[]) =>
 export const portsOf = (name: string, findings: PortFinding[]) =>
     findings.filter(({ service, other }) => service === name || other === name);
 
+/** The line in a service's own part. A port that another service publishes too stands in that one's part. */
+export const blockLineOf = (name: string, { service, block_line }: PortFinding) =>
+    service === name ? block_line : null;
+
 /** What the editor marks: each finding that stands on a line. */
 export const marksOf = (findings: PortFinding[], lineOf: (finding: PortFinding) => number | null) =>
     findings.flatMap((finding) => {

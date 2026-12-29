@@ -4,10 +4,10 @@ import { flushSync } from 'react-dom';
 import Field from '@/components/Field';
 import { useEngineVersions } from '@/components/services/compose/AddDatabase';
 import LiveEditor from '@/components/services/compose/LiveEditor';
-import { isRetyped, runSteps, stepsOf } from '@/components/services/compose/blockSteps';
+import { isRetyped, portsAfter, runSteps, stepsOf } from '@/components/services/compose/blockSteps';
 import type { Step } from '@/components/services/compose/blockSteps';
-import PortFindings, { marksOf, portsOf } from '@/components/services/compose/PortFindings';
-import { composeEdit } from '@/components/services/compose/useComposeBlocks';
+import PortFindings, { blockLineOf, marksOf, portsOf } from '@/components/services/compose/PortFindings';
+import { AGAIN, composeEdit } from '@/components/services/compose/useComposeBlocks';
 import { Autocomplete } from '@/components/ui/base/autocomplete';
 import { Checkbox } from '@/components/ui/base/checkbox';
 import Breakable from '@/components/ui/Breakable';
@@ -153,8 +153,8 @@ export default function ServiceBlockDialog({
     const [error, setError] = useState<{ at: 'block' | 'details' | 'version' | 'volume'; message: string } | null>(
         null,
     );
-    /** The hub refused the text since it was last what the hub read, so what it said of that no longer fits. */
-    const [isRefused, setRefused] = useState(false);
+    /** What the hub last said of the ports of the text; nothing once it refused that. */
+    const [reported, setReported] = useState(ports);
     const editor = useRef<EditorHandle>(null);
     const [sending, setSending] = useState(false);
     const [showsCheck, setShowsCheck] = useState(false);
@@ -169,13 +169,8 @@ export default function ServiceBlockDialog({
     const dirty = work !== null || retyped || Object.keys(details).length > 0;
     const versions = useEngineVersions(block.engine);
 
-    const reported = work?.ports ?? ports;
-    const findings = useMemo(() => (isRefused ? [] : portsOf(name, reported)), [isRefused, name, reported]);
-    // A port that another service publishes too stands in that one's part.
-    const lineOf = useCallback(
-        ({ service, block_line }: PortFinding) => (service === name ? block_line : null),
-        [name],
-    );
+    const findings = useMemo(() => portsOf(name, reported), [name, reported]);
+    const lineOf = useCallback((finding: PortFinding) => blockLineOf(name, finding), [name]);
     const marks = useMemo(() => marksOf(findings, lineOf), [findings, lineOf]);
 
     const type = (change: Partial<Details>) => {
@@ -201,14 +196,14 @@ export default function ServiceBlockDialog({
                 (answer) => {
                     const next = answer.blocks.find(({ service }) => service === name)?.text ?? '';
                     setWork(answer);
-                    setRefused(false);
+                    setReported(answer.ports);
                     setText(next);
                     setGiven(next);
                     setRevision((count) => count + 1);
                 },
             );
             if (!refused) return answer;
-            if (refused.step.change === 'block') setRefused(true);
+            if (refused.step.change === 'block') setReported([]);
             setError({ at: refused.step.change === 'block' ? 'block' : at, message: refused.reason });
 
             return null;
@@ -224,7 +219,9 @@ export default function ServiceBlockDialog({
     useLayoutEffect(() => {
         now.current = text;
     });
+    /** What the hub answered last. */
     const tried = useRef('');
+    const [failures, setFailures] = useState(0);
     // The fields and the text say the same once typing stops. What the hub can't take yet is left as it
     // is, without a word: "Apply" says why.
     const changes = JSON.stringify(details);
@@ -235,37 +232,56 @@ export default function ServiceBlockDialog({
         let current = true;
         const asked = `${changes}\n${text}`;
         if (tried.current === asked) return;
-        const wait = setTimeout(() => {
-            tried.current = asked;
-            runSteps(
-                (compose, step) => composeEdit(service, { compose, env: texts.env }, step, { [POLL_HEADER]: '1' }),
-                compose,
-                work,
-                stepsOf(name, text, given, isChanged ? [{ change: 'details', service: name, ...fields }] : []),
-                () => {},
-            )
-                .then(({ answer, refused }) => {
-                    // Typed on meanwhile: the next pause asks again.
-                    if (!current || now.current !== text) return;
-                    const read = refused ? null : answer?.blocks.find(({ service }) => service === name);
-                    setRefused(!read && retyped);
-                    if (!answer || !read) return;
-                    const next = read.text;
-                    setWork(answer);
-                    setGiven(next);
-                    setTyped((current) => stillTyped(current, typed, fields, read, retyped));
-                    if (!isRetyped(next, text)) return;
-                    setText(next);
-                    setRevision((count) => count + 1);
-                })
-                .catch(() => {});
-        }, PAUSE);
+        const wait = setTimeout(
+            () => {
+                runSteps(
+                    (compose, step) => composeEdit(service, { compose, env: texts.env }, step, { [POLL_HEADER]: '1' }),
+                    compose,
+                    work,
+                    stepsOf(name, text, given, isChanged ? [{ change: 'details', service: name, ...fields }] : []),
+                    () => {},
+                )
+                    .then((ran) => {
+                        // Typed on meanwhile: the next pause asks again.
+                        if (!current || now.current !== text) return;
+                        tried.current = asked;
+                        const { answer, refused } = ran;
+                        setReported((before) => portsAfter(ran) ?? before);
+                        const read = refused ? null : answer?.blocks.find(({ service }) => service === name);
+                        if (!answer || !read) return;
+                        const next = read.text;
+                        setWork(answer);
+                        setGiven(next);
+                        setTyped((current) => stillTyped(current, typed, fields, read, retyped));
+                        if (!isRetyped(next, text)) return;
+                        setText(next);
+                        setRevision((count) => count + 1);
+                    })
+                    .catch(() => current && setFailures((count) => count + 1));
+            },
+            failures > 0 ? AGAIN : PAUSE,
+        );
 
         return () => {
             current = false;
             clearTimeout(wait);
         };
-    }, [changes, compose, given, name, retyped, sending, service, text, texts.compose, texts.env, typed, work]);
+    }, [
+        changes,
+        compose,
+        failures,
+        given,
+        name,
+        retyped,
+        sending,
+        service,
+        text,
+        texts.compose,
+        texts.env,
+        typed,
+        work,
+    ]);
+    useEffect(() => setFailures(0), [changes, text]);
 
     const apply = async () => {
         if (!dirty) return onClose();
@@ -434,7 +450,7 @@ export default function ServiceBlockDialog({
                                 if (error?.at === 'block') setError(null);
                                 if (isRetyped(next, given)) return;
                                 // Back to what the hub read, which its findings are about.
-                                setRefused(false);
+                                setReported(work?.ports ?? ports);
                                 tried.current = '';
                             }}
                             label={`Compose text of ${name}`}
