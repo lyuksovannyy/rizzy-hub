@@ -2381,7 +2381,7 @@ async fn one_old_container_that_is_back_says_nothing_of_another(app: Application
 /// A neighbour that never came up may be why one that asks for it crashes.
 #[laravel::test(app = crate::hub)]
 async fn a_broken_neighbour_is_replaced_before_anybody_is_judged(app: Application) -> laravel::Result<()> {
-    for state in ["exited", "paused"] {
+    for state in ["exited", "paused", "running"] {
         let wiki = deployed(
             &app,
             &format!("{ALONE}  zdb:\n    image: APP-zdb:1\n    volumes: ['data:/d']\n{VOLUMES}"),
@@ -2389,6 +2389,10 @@ async fn a_broken_neighbour_is_replaced_before_anybody_is_judged(app: Applicatio
         .await?;
         for service in ["web", "zdb"] {
             std::fs::write(wiki.path(service).join("state"), format!("{state}\n"))?;
+        }
+        if state == "running" {
+            // Between two crashes, as Podman shows a crash loop at nearly every look.
+            wiki.put("loops", &wiki.about("zdb", "image").unwrap());
         }
         wiki.image("web");
         let broken = wiki.image("web");

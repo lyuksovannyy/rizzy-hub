@@ -45,6 +45,41 @@ async fn answers(engine: &Containers, asker: &str, alias: &str) -> Vec<String> {
     output.lines().map(str::to_owned).collect()
 }
 
+/// Its engine starts it again without a pause, so it is up at nearly every look. Whoever asks it gets no
+/// answer all the same.
+#[tokio::test]
+#[ignore]
+async fn a_neighbour_in_a_crash_loop_is_never_up() {
+    let engine = common::engine();
+    let name = "rizzy-probe-rollout-loop";
+    let looping = stack(
+        &engine,
+        name,
+        &format!(
+            "services:\n  db:\n    image: ALPINE\n    command: {}\n",
+            shell("sleep 1; exit 1")
+        ),
+    );
+    clear(&engine, name, &[]).await;
+    worked(deploy(&engine, &looping).await);
+    let db = format!("{name}-db");
+    for _ in 0..50 {
+        if one(&engine, &db).await.restarts > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    let mut ran = 0;
+    for _ in 0..20 {
+        ran += usize::from(one(&engine, &db).await.up);
+        assert!(!standing(&engine, name).await[0].up);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    println!("running at {ran} of 20 looks");
+    clear(&engine, name, &[]).await;
+}
+
 /// A web server that answers with /tmp/index.html, and stops when it is asked to.
 const SERVE: &str = r#"cat > /tmp/answer <<'EOF'
 #!/bin/sh

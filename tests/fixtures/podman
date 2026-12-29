@@ -251,16 +251,16 @@ case "$1" in
             stack=$(cat "$container/stack")
             [ -z "$wanted" ] || [ "$wanted" = "$stack" ] || continue
             state=$(cat "$container/state")
-            exit=0 restarts=0
+            exit=0 restarts=0 status=
             [ "$state" = exited ] && exit=2 restarts=8
             [ "$state" = stopped ] && state=exited
             if [ "$state" = running ] && listed_in loops "$(cat "$container/image")"; then
                 echo x >>"$container/looks"
-                restarts=$((40 + $(wc -l <"$container/looks")))
+                restarts=$((40 + $(wc -l <"$container/looks"))) status='Up Less than a second'
             fi
-            printf '%s{"Id":"%s","Names":["%s"],"Image":"i","ImageID":"%s","State":"%s","ExitCode":%s,"Restarts":%s,"Labels":%s}' \
+            printf '%s{"Id":"%s","Names":["%s"],"Image":"i","ImageID":"%s","State":"%s","Status":"%s","ExitCode":%s,"Restarts":%s,"Labels":%s}' \
                 "$separator" "$(cat "$container/id")" "$(basename "$container")" "$(cat "$container/image")" \
-                "$state" "$exit" "$restarts" "$(labels_of "$container")"
+                "$state" "$status" "$exit" "$restarts" "$(labels_of "$container")"
             separator=,
         done
         echo ']' ;;
