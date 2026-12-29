@@ -34,7 +34,6 @@ export default function PortField({
     const id = useId();
     const lineId = `${id}-line`;
     const [error, changed] = useFieldError(given);
-    const refusal = error && inWords(error, 'Service port', 'Type', '8080:80');
     // The same port of the other type is another port.
     useEffect(() => {
         changed();
@@ -62,9 +61,10 @@ export default function PortField({
 
     /** The way out of a port that somebody else has. */
     const instead =
-        finding?.severity === 'error' && settled && !settled.isPublished && offered.length > 0
+        (error || finding?.severity === 'error') && settled && !settled.isPublished && offered.length > 0
             ? `This service publishes ${offered.join(', ')}.`
             : null;
+    const refusal = error && [inWords(error, 'Service port', 'Type', '8080:80'), instead].filter(Boolean).join(' ');
     // Not while a digit is still to come: 80 is on the way to 8080.
     const isTaken = finding?.severity === 'error' && !contradiction && !typing;
 

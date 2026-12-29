@@ -132,6 +132,10 @@ test('a taken port names the one the service has', () => {
     const said = drawn({ value: '8086', ports, finding: taken });
     expect(lines(said)).toEqual([`${taken.message} This service publishes 8085:80.`]);
     expect(said).toContain(`<p role="status" class="sr-only">${taken.message} This service publishes 8085:80.</p>`);
+    // The refusal of a save takes the place of that line.
+    expect(lines(drawn({ value: '8086', ports, error: taken.message }))).toEqual(lines(said));
+    expect(lines(drawn({ value: '8085', ports, error: taken.message }))).toEqual([taken.message]);
+    expect(lines(drawn({ value: 'x', ports, error: 'No.' }))).toEqual(['No.']);
     // Not where it is that very port, where it publishes none of the type, or as an answer to a doubt.
     expect(drawn({ value: '8085', ports, finding: taken })).not.toContain('This service');
     expect(drawn({ value: '8086', ports: [], finding: taken })).not.toContain('This service');
