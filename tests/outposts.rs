@@ -388,7 +388,8 @@ async fn nothing_else_gets_an_outposts_address(app: Application) -> laravel::Res
     // Nor when nobody can say what the outpost published.
     let ran = Deployment::query().filter(Deployment::service_id.eq(service.id));
     update!(ran {
-        compose: Some("services: [")
+        compose: Some("services: ["),
+        containers: None::<String>
     })
     .await?;
     let (status, log) = lab.run(&other, Action::Deploy, "deploy").await?;

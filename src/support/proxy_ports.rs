@@ -7,6 +7,7 @@ use std::ops::RangeInclusive;
 
 use hub_ops::compose_ports::{PortPlace, Written, places};
 use hub_ops::proxy::{Bind, Protocol};
+use hub_ops::rollout::Placement;
 use hub_ops::{Runtime, Stack, wireguard};
 use laravel::crypt::Encrypted;
 use laravel::db;
@@ -738,7 +739,7 @@ async fn tenants(services: &[Service], address: Option<Ipv4Addr>) -> laravel::Re
             // From before the hub kept it.
             None => last.presumed_compose.as_ref().map(|file| (file, &last.presumed_env)),
         };
-        let ran = match file {
+        let read = match file {
             Some((compose, env)) => {
                 let env = env.as_deref().map(String::as_str).unwrap_or_default();
                 let stack = links.stack_from(service, compose, parse_env(env)).ok();
@@ -746,9 +747,17 @@ async fn tenants(services: &[Service], address: Option<Ipv4Addr>) -> laravel::Re
             }
             None => saved.clone(),
         };
-        let Some(ran) = ran else {
+        // The file says something else once a database it reads from is gone.
+        let made = made_with(&last, address);
+        if read.is_none() && made.is_empty() {
             continue;
-        };
+        }
+        let mut ran = read.unwrap_or_default();
+        ran.retain(|(part, _)| !made.contains_key(part));
+        ran.extend(
+            made.into_iter()
+                .flat_map(|(part, claims)| claims.into_iter().map(move |claim| (part.clone(), claim))),
+        );
         let rest = deploys::rest_of(service).await?;
         let held = ran.iter().map(|(_, claim)| *claim);
         let claims = match saved.filter(|_| rest == Rest::Stopped) {
@@ -774,6 +783,27 @@ async fn tenants(services: &[Service], address: Option<Ipv4Addr>) -> laravel::Re
     Ok((tenants, wishes))
 }
 
+/// What the containers of a deploy were made to publish, by their part of the file. Empty for a deploy
+/// from before the hub wrote that down.
+fn made_with(last: &LastDeploy, address: Option<Ipv4Addr>) -> BTreeMap<String, Vec<Claim>> {
+    let placement: Placement = last
+        .containers
+        .as_deref()
+        .and_then(|containers| serde_json::from_str(containers).ok())
+        .unwrap_or_default();
+
+    placement
+        .into_iter()
+        .filter_map(|(part, placed)| {
+            let ports = placed.settings.get("ports")?.as_array()?;
+            let claims = ports
+                .iter()
+                .filter_map(|port| Mapping::parse(port.as_str()?)?.claim(address));
+            Some((part, claims.collect()))
+        })
+        .collect()
+}
+
 /// What each part of a stack publishes. Where nothing is said about the address it is `address`.
 fn published_in(stack: &Stack, address: Option<Ipv4Addr>) -> Vec<(String, Claim)> {
     stack
@@ -792,6 +822,7 @@ struct LastDeploy {
     env: Option<Encrypted<String>>,
     presumed_compose: Option<String>,
     presumed_env: Option<Encrypted<String>>,
+    containers: Option<Encrypted<String>>,
     server_id: Option<u64>,
 }
 
@@ -799,7 +830,15 @@ struct LastDeploy {
 /// moved away and back says nothing: others may have its ports since.
 async fn last_deployed(service: &Service) -> laravel::Result<Option<LastDeploy>> {
     let last = db::table("deployments")
-        .select(["id", "compose", "env", "presumed_compose", "presumed_env", "server_id"])
+        .select([
+            "id",
+            "compose",
+            "env",
+            "presumed_compose",
+            "presumed_env",
+            "containers",
+            "server_id",
+        ])
         .filter(Deployment::service_id.eq(service.id))
         .filter(Deployment::action.eq("deploy"))
         .filter(Deployment::status.eq("succeeded"))

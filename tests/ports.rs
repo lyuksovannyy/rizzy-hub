@@ -1826,6 +1826,43 @@ async fn the_hubs_own_name_follows_its_service_to_another_port(app: Application)
     Ok(())
 }
 
+/// Its file reads the port from a database of its project, which is on another server and goes away.
+#[laravel::test(app = wiki::hub)]
+async fn a_service_holds_the_port_it_was_deployed_with_when_a_variable_goes(app: Application) -> laravel::Result<()> {
+    home("variable").await?;
+    let nas = nas("variable").await?;
+    let blog = installed(&app, "Blog", "${DB_MAIN_PORT:-8080}:80").await?;
+    let project = Project::find_or_fail(blog.service.project_id).await?;
+    let database = create!(Database {
+        project: &project,
+        server_id: Some(nas.id),
+        name: "main",
+        engine: "postgres",
+        container: "main-abc123",
+        port: 5433,
+        database_name: Some("main"),
+        username: Some("main"),
+        password: Some("0123456789abcdef0123"),
+    })
+    .await?;
+    let good = blog.deploy().await?;
+    assert_eq!(good.status, "succeeded", "{good:?}");
+    let notes = service("Notes", "").await?;
+    let held = "Port 5433 on home belongs to Blog.";
+    assert_eq!(against(&notes, 5433).await?.as_deref(), Some(held));
+
+    database.delete().await?;
+    assert_eq!(against(&notes, 5433).await?.as_deref(), Some(held));
+    assert!(is_free(&notes, 8080).await?);
+
+    // Stopped, it has let that port go: its file says another one now.
+    let stop = deploys::start(&blog.service().await?, Action::Stop, blog.hub()).await?;
+    assert_eq!(blog.ended(stop.id).await?.status, "succeeded");
+    assert!(is_free(&notes, 5433).await?);
+
+    Ok(())
+}
+
 /// Two forms are sent within the same seconds: the second one was checked before the first was saved.
 #[laravel::test]
 async fn a_port_another_name_got_meanwhile_is_refused_when_the_name_is_saved(app: Application) -> laravel::Result<()> {
