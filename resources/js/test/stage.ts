@@ -8,12 +8,16 @@ import type { ReactElement, ReactNode } from 'react';
 interface Cell {
     value?: unknown;
     deps?: readonly unknown[];
+    /** What an effect gave back, called before it runs again. */
+    clean?: (() => void) | void;
 }
 
 let cells: Cell[] = [];
 let at = 0;
 let changed = false;
 let effects: (() => void)[] = [];
+
+type Effect = () => (() => void) | void;
 
 const next = () => (cells[at++] ??= {});
 const isNew = (cell: Cell, deps?: readonly unknown[]) => {
@@ -33,8 +37,13 @@ const useState = (first: unknown) => {
     return [cell.value, set];
 };
 const useRef = (current: unknown) => (next().value ??= { current });
-const useEffect = (effect: () => void, deps?: readonly unknown[]) => {
-    if (isNew(next(), deps)) effects.push(effect);
+const useEffect = (effect: Effect, deps?: readonly unknown[]) => {
+    const cell = next();
+    if (!isNew(cell, deps)) return;
+    effects.push(() => {
+        cell.clean?.();
+        cell.clean = effect();
+    });
 };
 const useMemo = (make: () => unknown, deps?: readonly unknown[]) => {
     const cell = next();
