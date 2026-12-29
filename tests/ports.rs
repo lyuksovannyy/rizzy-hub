@@ -1351,3 +1351,108 @@ async fn a_deploy_is_refused_for_errors_alone(_app: Application) -> laravel::Res
 
     Ok(())
 }
+
+/// Two machines: the hub's own and `nas`.
+async fn nas(test: &str) -> laravel::Result<Server> {
+    create!(Server {
+        name: "nas",
+        host: format!("nas-{test}.ports.test"),
+        username: "podman",
+        public_key: "",
+        wg_address: Some("10.213.7.3"),
+    })
+    .await
+}
+
+#[laravel::test]
+async fn a_service_that_was_moved_away_and_back_has_no_claim_from_before(_app: Application) -> laravel::Result<()> {
+    home("back").await?;
+    let nas = nas("back").await?;
+    let mut blog = service("Blog", &publishing("8080:80")).await?;
+    did(&blog, "deploy", "succeeded").await?;
+    update!(blog {
+        server_id: Some(nas.id)
+    })
+    .await?;
+    did(&blog, "deploy", "succeeded").await?;
+    let notes = service("Notes", &publishing("8080:80")).await?;
+    did(&notes, "deploy", "succeeded").await?;
+    let notes_has_it = "Port 8080 on home belongs to Notes.";
+    let refusals = async |blog: &Service| proxy_ports::refusals(blog, &blog.stack()?).await;
+
+    // Before the restore moves it, as `Restoring::check_ports` asks, and afterwards, as its deploy does.
+    let mut returning = blog.clone();
+    returning.server_id = None;
+    for action in ["deploy", "stop"] {
+        did(&notes, action, "succeeded").await?;
+        assert!(refusals(&returning).await?[0].starts_with(notes_has_it), "{action}");
+    }
+    update!(blog { server_id: None }).await?;
+    did(&blog, "restore", "succeeded").await?;
+    assert!(refusals(&blog).await?[0].starts_with(notes_has_it));
+    did(&notes, "deploy", "failed").await?;
+    assert!(refusals(&blog).await?[0].starts_with(notes_has_it));
+
+    // Nor did it prove the port of a database that came meanwhile.
+    notes.delete().await?;
+    let project = Project::query().first_or_fail().await?;
+    create!(Database {
+        project: &project,
+        name: "main",
+        engine: "postgres",
+        container: "main-abc123",
+        port: 8080,
+    })
+    .await?;
+    assert!(refusals(&blog).await?[0].starts_with("Port 8080 on home belongs to the database main."));
+
+    // Once it is deployed there again it holds the port as before.
+    Database::query().delete().await?;
+    assert!(refusals(&blog).await?.is_empty());
+    did(&blog, "deploy", "succeeded").await?;
+    let garden = service("Garden", "").await?;
+    assert_eq!(
+        against(&garden, 8080).await?.as_deref(),
+        Some("Port 8080 on home belongs to Blog.")
+    );
+
+    Ok(())
+}
+
+/// Rows from before the hub wrote down what it deployed and where.
+#[laravel::test]
+async fn a_remote_service_from_before_the_snapshots_holds_its_port(_app: Application) -> laravel::Result<()> {
+    let nas = nas("before").await?;
+    let on_nas = async |name: &str, compose: &str| {
+        let mut service = service(name, compose).await?;
+        update!(service {
+            server_id: Some(nas.id)
+        })
+        .await?;
+        Ok::<_, laravel::Error>(service)
+    };
+    let mut blog = on_nas("Blog", &publishing("8080:80")).await?;
+    let notes = on_nas("Notes", &publishing("8080:80")).await?;
+    for action in ["deploy", "stop"] {
+        create!(Deployment {
+            service: &blog,
+            action,
+            status: "succeeded",
+        })
+        .await?;
+    }
+
+    let stopped = STOPPED.replace("home", "nas");
+    assert_eq!(against(&notes, 8080).await?, Some(stopped.clone()));
+    assert_eq!(
+        proxy_ports::refusals(&notes, &notes.stack()?).await?,
+        [format!("{stopped} Write 8081:80 under ports of web.")]
+    );
+    update!(blog {
+        compose: publishing("8081:80")
+    })
+    .await?;
+    assert!(is_free(&notes, 8080).await?);
+
+    Ok(())
+}

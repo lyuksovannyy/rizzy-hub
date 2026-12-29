@@ -2523,6 +2523,35 @@ async fn a_restore_whose_deploy_would_be_refused_stops_nothing(app: Application)
         }
     }
 
+    // Nor does it help that the service had the port there itself, before it moved to another machine.
+    let mut machine = Machine::new().await?;
+    let service = &mut machine.service;
+    update!(service {
+        compose: on_port(8095),
+        server_id: Some(nas.id),
+    })
+    .await?;
+    for server_id in [None, Some(nas.id)] {
+        create!(Deployment {
+            service: &machine.service,
+            server_id,
+            action: "deploy",
+            status: "succeeded",
+            compose: Some(on_port(8095)),
+        })
+        .await?;
+    }
+    let backup = stored_backup(&machine.service).await?;
+    let restore = restores::restore(&backup, None, Level::Slight, machine.hub(&app)).await?;
+    until(async || Ok(Deployment::find_or_fail(restore.id).await?.finished_at.is_some())).await?;
+    let log = Deployment::find_or_fail(restore.id).await?.log.unwrap_or_default();
+    assert!(
+        log.contains("Nothing was changed: Port 8095 on home belongs to Blog of home."),
+        "{log}"
+    );
+    let service = Service::find_or_fail(machine.service.id).await?;
+    assert_eq!(service.server_id, Some(nas.id));
+
     // A port nobody has is no obstacle.
     let mut machine = Machine::new().await?;
     let service = &mut machine.service;

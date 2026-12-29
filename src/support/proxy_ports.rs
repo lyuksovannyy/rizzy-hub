@@ -181,7 +181,7 @@ pub async fn published_on_wireguard(server: &Server) -> laravel::Result<Vec<Publ
         return Ok(Vec::new());
     };
     let there = At::One(address.into());
-    let services = services_on(server.placement(), None).await?;
+    let services = services_on(server.placement()).await?;
     let (tenants, _) = tenants(&services, Some(address)).await?;
     let of_services = tenants
         .into_iter()
@@ -378,8 +378,13 @@ impl Site {
     async fn read(server: Option<Server>, placement: Option<u64>, asker: Option<&Service>) -> laravel::Result<Self> {
         let address = server.as_ref().and_then(Server::wireguard_ip);
         let place = address.map_or(At::Everywhere, |address| At::One(address.into()));
-        let services = services_on(placement, asker).await?;
+        let mut services = services_on(placement).await?;
         let (tenants, wishes) = tenants(&services, address).await?;
+        // One that only wants to come here has its names here then, but what it published here before it
+        // left is somebody else's by now.
+        if let Some(asker) = asker.filter(|asker| services.iter().all(|service| service.id != asker.id)) {
+            services.push(asker.clone());
+        }
 
         let mut proxy = None;
         let (mut itself, mut garages) = (Vec::new(), Vec::new());
@@ -502,21 +507,13 @@ fn hub_itself(server: Option<&Server>) -> Vec<Held> {
     }]
 }
 
-async fn services_on(placement: Option<u64>, asker: Option<&Service>) -> laravel::Result<Vec<Service>> {
+async fn services_on(placement: Option<u64>) -> laravel::Result<Vec<Service>> {
     let there = match placement {
         Some(id) => Service::query().filter(Service::server_id.eq(id)),
         None => Service::query().filter(Service::server_id.is_null()),
     };
-    let mut services = there.get().await?;
-    if let Some(asker) = asker
-        && services.iter().all(|service| service.id != asker.id)
-        && let Some(mut moving) = Service::find(asker.id).await?
-    {
-        moving.server_id = placement;
-        services.push(moving);
-    }
 
-    Ok(services)
+    there.get().await
 }
 
 /// What the owner calls each service: with its project where another one has the same name.
@@ -609,21 +606,26 @@ struct LastDeploy {
     id: u64,
     compose: Option<String>,
     env: Option<Encrypted<String>>,
+    server_id: Option<u64>,
 }
 
-/// The deploy that worked last on the machine the service is on.
+/// The deploy that worked last, if that was on the machine the service is on. One from before it was
+/// moved away and back says nothing: others may have its ports since.
 async fn last_deployed(service: &Service) -> laravel::Result<Option<LastDeploy>> {
-    let good = db::table("deployments")
-        .select(["id", "compose", "env"])
+    let last = db::table("deployments")
+        .select(["id", "compose", "env", "server_id"])
         .filter(Deployment::service_id.eq(service.id))
         .filter(Deployment::action.eq("deploy"))
-        .filter(Deployment::status.eq("succeeded"));
-    let there = match service.server_id {
-        Some(id) => good.filter(Deployment::server_id.eq(id)),
-        None => good.filter(Deployment::server_id.is_null()),
-    };
+        .filter(Deployment::status.eq("succeeded"))
+        .order_by(Deployment::id.desc())
+        .first::<LastDeploy>()
+        .await?;
 
-    there.order_by(Deployment::id.desc()).first::<LastDeploy>().await
+    Ok(last.filter(|last| {
+        // From before the hub wrote down either.
+        let is_unknown = last.server_id.is_none() && last.compose.is_none();
+        is_unknown || last.server_id == service.server_id
+    }))
 }
 
 async fn standalone_databases(placement: Option<u64>, place: At) -> laravel::Result<Vec<(String, Claim)>> {
