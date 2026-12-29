@@ -110,6 +110,7 @@ export function DomainForm({
                                 isRead={options !== null}
                                 protocol={protocol}
                                 finding={check.finding}
+                                isChecked={check.is_checked}
                                 error={errors.port}
                             />
                             {raw && (
@@ -117,7 +118,7 @@ export function DomainForm({
                                     value={publicPort}
                                     onChange={setPublicPort}
                                     finding={check.public_finding}
-                                    asked={check.public_asked}
+                                    about={check.public_about}
                                     error={errors.public_port}
                                 />
                             )}

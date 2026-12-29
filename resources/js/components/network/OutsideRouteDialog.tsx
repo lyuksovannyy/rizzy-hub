@@ -142,7 +142,7 @@ export function OutsideRouteForm({
                                         value={publicPort}
                                         onChange={setPublicPort}
                                         finding={check.public_finding}
-                                        asked={check.public_asked}
+                                        about={check.public_about}
                                         placeholder="same as the target"
                                         error={errors.public_port}
                                     />

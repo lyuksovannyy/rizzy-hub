@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 
-import PortFindingLine from '@/components/network/PortFindingLine';
+import PortFindingLine, { spoken } from '@/components/network/PortFindingLine';
+import type { PublicPortPlace } from '@/components/network/usePortCheck';
 import { answersItself, inWords, useFieldError } from '@/lib/fieldErrors';
 import type { PortFinding } from '@/types/ports';
 
@@ -11,7 +12,7 @@ export default function PublicPortField({
     value,
     onChange,
     finding,
-    asked,
+    about: { place, leads_to },
     placeholder = 'same as the service port',
     error: given,
 }: {
@@ -19,19 +20,24 @@ export default function PublicPortField({
     onChange: (port: string) => void;
     /** What the hub has against it as it is typed. */
     finding: PortFinding | null;
-    /** Changes with the port it leads to, the type and the host name, which an empty one is judged by. */
-    asked?: string;
+    about: PublicPortPlace;
     placeholder?: string;
     error?: string;
 }) {
     const id = useId();
     const [error, changed] = useFieldError(given);
     const [typing, setTyping] = useState(false);
-    // Left empty it stands for another field, so a refusal is answered in the fields that decide it.
+    const lineId = `${id}-line`;
+    // A refusal is answered in every field that decides it: who opens the port, and where it is left empty the
+    // port it leads to.
+    useEffect(() => {
+        changed();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [place]);
     useEffect(() => {
         if (!value) changed();
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [asked]);
+    }, [leads_to]);
     const isTaken = finding?.severity === 'error' && !typing;
 
     return (
@@ -44,12 +50,12 @@ export default function PublicPortField({
                 ref={answersItself}
                 className="input"
                 name="public_port"
-                type="number"
-                min={1}
-                max={65535}
+                // A number field keeps "1e" to itself, and the hub would take it for an empty one.
+                inputMode="numeric"
+                autoComplete="off"
                 placeholder={placeholder}
                 aria-invalid={error || isTaken ? true : undefined}
-                aria-describedby={error || finding ? `${id}-line` : undefined}
+                aria-describedby={lineId}
                 value={value}
                 onChange={(event) => {
                     changed();
@@ -59,14 +65,18 @@ export default function PublicPortField({
                 onBlur={() => setTyping(false)}
             />
             {error ? (
-                <p id={`${id}-line`} role="alert" className="error">
+                <p id={lineId} role="alert" className="error">
                     {inWords(error, LABEL, 'Type', placeholder)}
                 </p>
+            ) : finding ? (
+                <PortFindingLine id={lineId} finding={finding} />
             ) : (
-                finding && <PortFindingLine id={`${id}-line`} finding={finding} />
+                <p id={lineId} className="mt-1.5 text-xs text-fg-muted">
+                    The port the proxy opens.
+                </p>
             )}
             <p role="status" className="sr-only">
-                {error ? '' : finding?.message}
+                {error || !finding ? '' : spoken(finding)}
             </p>
         </div>
     );

@@ -18,5 +18,8 @@ test('other rules keep their words, and the hub speaks for itself', () => {
     expect(inWords('The port field must be between 1 and 65535.', 'Port (optional)', 'Type')).toBe(
         'Port must be between 1 and 65535.',
     );
+    expect(inWords('The public port field must be an integer.', 'Public port (optional)', 'Type')).toBe(
+        'Type the public port as a whole number.',
+    );
     expect(inWords('Another service has this name.', 'Name', 'Type')).toBe('Another service has this name.');
 });

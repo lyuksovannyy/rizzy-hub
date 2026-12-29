@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, expect, test, vi } from 'vite-plus/test';
 
 import PortField from '@/components/network/PortField';
+import PortFindingLine from '@/components/network/PortFindingLine';
 import { Autocomplete } from '@/components/ui/base/autocomplete';
 import { elementsIn, stage } from '@/test/stage';
 import type { PortFinding } from '@/types/ports';
@@ -37,6 +38,7 @@ const field = (props: Partial<Props> = {}) => ({
     isRead: true,
     protocol: 'http' as const,
     finding: null,
+    isChecked: false,
     ...props,
 });
 const drawn = (props?: Partial<Props>) => renderToStaticMarkup(<PortField {...field(props)} />);
@@ -105,4 +107,51 @@ test('the open list repeats the line it covers, and goes once it has nothing to 
 
     props = { ...props, value: '8084:1', finding: null };
     expect(input().notice).toBe('The Compose file publishes 8084:3001.');
+});
+
+test('the advice to publish a port waits for the hub, or until the field is left', () => {
+    staged.on = true;
+    let props = field({ value: '' });
+    const draw = stage(() => PortField({ ...props, onChange: (value) => (props = { ...props, value }) }));
+    const input = () => elementsIn(draw()).find(({ type }) => type === Autocomplete)!.props;
+
+    for (const digits of ['8', '80', '808', '8086']) {
+        input().onChange(digits);
+        expect(input().notice).toBeFalsy();
+    }
+    props = { ...props, isChecked: true };
+    expect(input().notice).toContain('Add "8086:8086" under ports and deploy.');
+    props = { ...props, isChecked: false };
+    expect(input().notice).toBeFalsy();
+    input().onBlur();
+    expect(input().notice).toContain('Add "8086:8086" under ports and deploy.');
+});
+
+test('a taken port names the one the service has', () => {
+    const ports = ['8085:80', '53:53/udp'];
+    const said = drawn({ value: '8086', ports, finding: taken });
+    expect(lines(said)).toEqual([`${taken.message} This service publishes 8085:80.`]);
+    expect(said).toContain(`<p role="status" class="sr-only">${taken.message} This service publishes 8085:80.</p>`);
+    // Not where it is that very port, where it publishes none of the type, or as an answer to a doubt.
+    expect(drawn({ value: '8085', ports, finding: taken })).not.toContain('This service');
+    expect(drawn({ value: '8086', ports: [], finding: taken })).not.toContain('This service');
+    expect(drawn({ value: '8086', ports, finding: { ...taken, severity: 'warning' } })).not.toContain('This service');
+});
+
+test('a warning is read out as one', () => {
+    const warned = drawn({ finding: { ...taken, severity: 'warning' } });
+    expect(warned).toContain(`<p role="status" class="sr-only">Warning: ${taken.message}</p>`);
+});
+
+test('a refusal goes with the type it was about', () => {
+    staged.on = true;
+    let props = field();
+    const draw = stage(() => PortField(props));
+    const alert = () => elementsIn(draw()).find(({ props }) => props.role === 'alert');
+    draw();
+    props = { ...props, error: 'Port 80 on home belongs to Blog.' };
+    expect(alert()).toBeDefined();
+    props = { ...props, protocol: 'udp', finding: taken };
+    expect(alert()).toBeUndefined();
+    expect(elementsIn(draw()).find(({ type }) => type === PortFindingLine)?.props.finding).toBe(taken);
 });
