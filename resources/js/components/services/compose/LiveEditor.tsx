@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { RefObject } from 'react';
 
 import CodeEditor from '@/components/ui/CodeEditor';
 import type { CodeEditorProps, EditorHandle } from '@/components/ui/CodeEditor';
@@ -11,14 +12,18 @@ export default function LiveEditor({
     text,
     revision,
     onChange,
+    editor,
     ...props
 }: Omit<CodeEditorProps, 'defaultValue' | 'handle' | 'name' | 'onChange'> & {
     text: string;
     /** Goes up whenever `text` was changed by anything but this editor. */
     revision: number;
     onChange: (text: string) => void;
+    /** For a page that leads into the editor itself. */
+    editor?: RefObject<EditorHandle | null>;
 }) {
-    const handle = useRef<EditorHandle>(null);
+    const own = useRef<EditorHandle>(null);
+    const handle = editor ?? own;
     const [first] = useState(text);
     const shown = useRef(revision);
 

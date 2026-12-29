@@ -7,6 +7,7 @@ import {
     draggedLines,
     placeAt,
     readLines,
+    startOfLine,
     steppedLines,
     textInField,
     wholeLine,
@@ -88,4 +89,10 @@ test('the caret of the plain field is found again by line and column', () => {
         { lineNumber: 2, column: 1 },
         { lineNumber: 2, column: 5 },
     ]);
+});
+
+test('a line is found where it begins, and one past the end is the last one', () => {
+    expect(startOfLine('a\nbcd\n\ne', 3)).toEqual({ offset: 6, lineNumber: 3 });
+    expect(startOfLine('a\nbcd\n\ne', 9)).toEqual({ offset: 7, lineNumber: 4 });
+    expect(startOfLine('', 4)).toEqual({ offset: 0, lineNumber: 1 });
 });

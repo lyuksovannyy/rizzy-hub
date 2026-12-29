@@ -559,6 +559,23 @@
         animation-timeline: scroll(self);
     }
 
+    /* A line of a code editor that something under it is about: a tint, and an edge beside its number, which forced colours keep. */
+    .line-mark-error {
+        --mark: var(--danger);
+    }
+    .line-mark-warning {
+        --mark: var(--warning);
+    }
+    .line-mark-error,
+    .line-mark-warning {
+        background: color-mix(in oklab, var(--mark) 12%, transparent);
+    }
+    .line-mark-edge {
+        background: none;
+        margin-left: 4px;
+        border-left: 3px solid var(--mark);
+    }
+
     /* Thin scrollbars that fade into any surface. */
     * {
         scrollbar-width: thin;

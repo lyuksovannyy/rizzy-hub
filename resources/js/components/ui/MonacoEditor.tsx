@@ -4,9 +4,9 @@ import 'monaco-editor/features/placeholderText/register';
 import 'monaco-editor/languages/definitions/ini/register';
 import 'monaco-editor/languages/definitions/shell/register';
 import 'monaco-editor/languages/definitions/yaml/register';
-import { useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 
-import type { EditorBodyProps } from '@/components/ui/CodeEditor';
+import type { EditorBodyProps, LineMark } from '@/components/ui/CodeEditor';
 import { appearanceEvent } from '@/lib/appearance';
 import { changedSpan, placeAt, textInField, wholeLine } from '@/lib/editorLines';
 
@@ -74,6 +74,38 @@ function replaceText(editor: monaco.editor.IStandaloneCodeEditor, text: string) 
     // A read-only editor takes no edits, not even from the page.
     if (!editor.executeEdits('replace', [{ range, text: span.text, forceMoveMarkers: true }])) model.setValue(text);
     editor.pushUndoStop();
+}
+
+/** Colours each marked line, once: an error goes before a warning. */
+const decorationsFor = (marks: LineMark[]): monaco.editor.IModelDeltaDecoration[] =>
+    [...new Set(marks.map(({ line }) => line))].map((line) => {
+        const isError = marks.some((mark) => mark.line === line && mark.severity === 'error');
+        const name = isError ? 'line-mark-error' : 'line-mark-warning';
+
+        return {
+            range: new monaco.Range(line, 1, line, 1),
+            options: {
+                isWholeLine: true,
+                className: name,
+                linesDecorationsClassName: `${name} line-mark-edge`,
+                // A line broken off before it takes no part of the mark.
+                stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges,
+            },
+        };
+    });
+
+/** Puts the cursor on a line and the line in the middle, at once. A line past the end means the last one. */
+function revealLine(editor: monaco.editor.IStandaloneCodeEditor, line: number, lineHeight: number) {
+    const model = editor.getModel()!;
+    const lineNumber = Math.min(Math.max(line, 1), model.getLineCount());
+    const top = editor.getTopForLineNumber(lineNumber);
+    const seen = editor.getScrollTop();
+    const height = editor.getLayoutInfo().height;
+    if (top < seen || top + lineHeight > seen + height) {
+        editor.setScrollTop(wholeLine(Math.max(0, top - height / 2), lineHeight), monaco.editor.ScrollType.Immediate);
+    }
+    editor.setPosition({ lineNumber, column: model.getLineFirstNonWhitespaceColumn(lineNumber) || 1 });
+    editor.focus();
 }
 
 /**
@@ -146,6 +178,7 @@ export default function MonacoEditor({
     placeholder,
     onChange,
     handle,
+    marks,
     lines,
     fontSize,
     lineHeight,
@@ -169,17 +202,21 @@ export default function MonacoEditor({
     /** The horizontal scrollbar while it shows lies below the last line, never over it. */
     const [scrollbar, setScrollbar] = useState({ height: 0, left: 0 });
     const change = useRef(onChange);
+    const marked = useRef(marks);
     useLayoutEffect(() => {
         change.current = onChange;
+        marked.current = marks;
     });
+    const decorations = useRef<monaco.editor.IEditorDecorationsCollection>(null);
 
     useImperativeHandle(
         handle,
         () => ({
             text: () => live.current.text,
             replace: (text) => editorRef.current && replaceText(editorRef.current, text),
+            reveal: (line) => editorRef.current && revealLine(editorRef.current, line, lineHeight),
         }),
-        [],
+        [lineHeight],
     );
 
     useLayoutEffect(() => {
@@ -210,6 +247,7 @@ export default function MonacoEditor({
             scrollbar: { alwaysConsumeMouseWheel: false, horizontal: 'visible' },
         });
         editorRef.current = editor;
+        decorations.current = editor.createDecorationsCollection(decorationsFor(marked.current ?? []));
         whole.current = () => Math.round(editor.getContentHeight() / lineHeight);
         // Without a line to go by, Monaco ends new ones the way of the reader's system.
         if (editor.getModel()!.getLineCount() === 1) editor.getModel()!.setEOL(monaco.editor.EndOfLineSequence.LF);
@@ -243,11 +281,16 @@ export default function MonacoEditor({
             window.removeEventListener(appearanceEvent, retheme);
             stopSettling();
             editorRef.current = null;
+            decorations.current = null;
             whole.current = null;
             editor.getModel()?.dispose();
             editor.dispose();
         };
     }, [label, defaultValue, language, readOnly, placeholder, fontSize, lineHeight, before, whole]);
+
+    useEffect(() => {
+        decorations.current?.set(decorationsFor(marks ?? []));
+    }, [marks]);
 
     return (
         <>

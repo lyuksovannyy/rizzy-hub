@@ -4,6 +4,7 @@ import type { ServiceTexts } from '@/components/services/useServiceTexts';
 import { postJson } from '@/lib/http';
 import { POLL_HEADER } from '@/lib/unlock';
 import type { ComposeAnswer, ComposeBlock, ComposeChange } from '@/types/compose';
+import type { PortFinding } from '@/types/ports';
 
 /** Typing stops this long before the hub reads the file again, and one that did not answer is asked again. */
 const PAUSE = 500;
@@ -13,6 +14,8 @@ const AGAIN = 5000;
 export interface Read {
     blocks: ComposeBlock[];
     warnings: string[];
+    /** What is against its ports: none while it can't be read, for their lines would be wrong. */
+    ports: PortFinding[];
     /** Why the file can't be deployed. */
     error: string | null;
     /** The file can't be read as it is now, so these are the services it had before. */
@@ -29,10 +32,16 @@ export const composeEdit = (service: string, texts: Texts, change: ComposeChange
  * What to show for a file being typed: a file that can't be read at the moment keeps the services it
  * had, with what is wrong with it.
  */
-export function readAfter(before: Read, { compose, blocks, warnings, error }: ComposeAnswer): Read {
+export function readAfter(before: Read, { compose, blocks, warnings, ports, error }: ComposeAnswer): Read {
     const unreadable = error !== null && blocks.length === 0 && compose.trim() !== '';
 
-    return { blocks: unreadable ? before.blocks : blocks, warnings, error, stale: unreadable };
+    return {
+        blocks: unreadable ? before.blocks : blocks,
+        warnings,
+        ports: unreadable ? [] : ports,
+        error,
+        stale: unreadable,
+    };
 }
 
 /**
@@ -126,8 +135,8 @@ export function useComposeBlocks({
         apply: (answer: ComposeAnswer, withEnv = false) => {
             setCompose(answer.compose, 'edit');
             if (withEnv) setEnv(answer.env, 'edit');
-            const { blocks, warnings, error } = answer;
-            setRead({ blocks, warnings, error, compose: answer.compose, env: withEnv ? answer.env : env });
+            const { blocks, warnings, ports, error } = answer;
+            setRead({ blocks, warnings, ports, error, compose: answer.compose, env: withEnv ? answer.env : env });
         },
     };
 }

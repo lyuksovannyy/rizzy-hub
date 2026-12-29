@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 
 import Field from '@/components/Field';
@@ -6,11 +6,13 @@ import { useEngineVersions } from '@/components/services/compose/AddDatabase';
 import LiveEditor from '@/components/services/compose/LiveEditor';
 import { isRetyped, runSteps, stepsOf } from '@/components/services/compose/blockSteps';
 import type { Step } from '@/components/services/compose/blockSteps';
+import PortFindings, { marksOf, portsOf } from '@/components/services/compose/PortFindings';
 import { composeEdit } from '@/components/services/compose/useComposeBlocks';
 import { Autocomplete } from '@/components/ui/base/autocomplete';
 import { Checkbox } from '@/components/ui/base/checkbox';
 import Breakable from '@/components/ui/Breakable';
 import Button from '@/components/ui/Button';
+import type { EditorHandle } from '@/components/ui/CodeEditor';
 import CopyBlock from '@/components/ui/CopyBlock';
 import Dialog from '@/components/ui/Dialog';
 import type { IconFallback } from '@/components/ui/EntityIcon';
@@ -21,6 +23,7 @@ import Reason from '@/components/ui/Reason';
 import SelectField from '@/components/ui/SelectField';
 import { POLL_HEADER } from '@/lib/unlock';
 import type { ComposeAnswer, ComposeBlock, ComposeBlockVolume, ComposeUpdate } from '@/types/compose';
+import type { PortFinding } from '@/types/ports';
 
 /** The fields of the dialog, as they are sent. */
 export type Details = Record<'display_name' | 'icon' | 'version', string> & { update: ComposeUpdate };
@@ -120,6 +123,7 @@ export default function ServiceBlockDialog({
     service,
     block: opened,
     blocks,
+    ports,
     compose,
     texts,
     onClose,
@@ -128,6 +132,8 @@ export default function ServiceBlockDialog({
     service: string;
     block: ComposeBlock;
     blocks: ComposeBlock[];
+    /** What is against the ports of the file. */
+    ports: PortFinding[];
     /** The file the block and the blocks were read from. */
     compose: string;
     /** The page's texts, saved or not. */
@@ -147,6 +153,9 @@ export default function ServiceBlockDialog({
     const [error, setError] = useState<{ at: 'block' | 'details' | 'version' | 'volume'; message: string } | null>(
         null,
     );
+    /** The hub refused the text since it was last what the hub read, so what it said of that no longer fits. */
+    const [isRefused, setRefused] = useState(false);
+    const editor = useRef<EditorHandle>(null);
     const [sending, setSending] = useState(false);
     const [showsCheck, setShowsCheck] = useState(false);
     const checkButton = useRef<HTMLButtonElement>(null);
@@ -159,6 +168,15 @@ export default function ServiceBlockDialog({
     const retyped = isRetyped(text, given);
     const dirty = work !== null || retyped || Object.keys(details).length > 0;
     const versions = useEngineVersions(block.engine);
+
+    const reported = work?.ports ?? ports;
+    const findings = useMemo(() => (isRefused ? [] : portsOf(name, reported)), [isRefused, name, reported]);
+    // A port that another service publishes too stands in that one's part.
+    const lineOf = useCallback(
+        ({ service, block_line }: PortFinding) => (service === name ? block_line : null),
+        [name],
+    );
+    const marks = useMemo(() => marksOf(findings, lineOf), [findings, lineOf]);
 
     const type = (change: Partial<Details>) => {
         setTyped({ ...typed, ...change });
@@ -183,12 +201,14 @@ export default function ServiceBlockDialog({
                 (answer) => {
                     const next = answer.blocks.find(({ service }) => service === name)?.text ?? '';
                     setWork(answer);
+                    setRefused(false);
                     setText(next);
                     setGiven(next);
                     setRevision((count) => count + 1);
                 },
             );
             if (!refused) return answer;
+            if (refused.step.change === 'block') setRefused(true);
             setError({ at: refused.step.change === 'block' ? 'block' : at, message: refused.reason });
 
             return null;
@@ -226,9 +246,10 @@ export default function ServiceBlockDialog({
             )
                 .then(({ answer, refused }) => {
                     // Typed on meanwhile: the next pause asks again.
-                    if (!current || refused || !answer || now.current !== text) return;
-                    const read = answer.blocks.find(({ service }) => service === name);
-                    if (!read) return;
+                    if (!current || now.current !== text) return;
+                    const read = refused ? null : answer?.blocks.find(({ service }) => service === name);
+                    setRefused(!read && retyped);
+                    if (!answer || !read) return;
                     const next = read.text;
                     setWork(answer);
                     setGiven(next);
@@ -404,18 +425,31 @@ export default function ServiceBlockDialog({
                             }}
                         />
                     )}
-                    <LiveEditor
-                        text={text}
-                        revision={revision}
-                        onChange={(next) => {
-                            setText(next);
-                            if (error?.at === 'block') setError(null);
-                        }}
-                        label={`Compose text of ${name}`}
-                        language="yaml"
-                        rows={12}
-                        sizeKey="compose-service"
-                    />
+                    <div>
+                        <LiveEditor
+                            text={text}
+                            revision={revision}
+                            onChange={(next) => {
+                                setText(next);
+                                if (error?.at === 'block') setError(null);
+                                if (isRetyped(next, given)) return;
+                                // Back to what the hub read, which its findings are about.
+                                setRefused(false);
+                                tried.current = '';
+                            }}
+                            label={`Compose text of ${name}`}
+                            language="yaml"
+                            rows={12}
+                            sizeKey="compose-service"
+                            editor={editor}
+                            marks={marks}
+                        />
+                        <PortFindings
+                            findings={findings}
+                            lineOf={lineOf}
+                            onLine={(line) => editor.current?.reveal(line)}
+                        />
+                    </div>
                     {problem('block')}
                 </div>
 

@@ -1,4 +1,5 @@
 import type { Display } from '@/types/look';
+import type { PortFinding } from '@/types/ports';
 
 /** One Compose service of a file, from the hub's parser: `hub_ops::compose_edit::ComposeBlock`. */
 export interface ComposeBlock {
@@ -80,6 +81,8 @@ export interface ComposeAnswer {
     env: string;
     blocks: ComposeBlock[];
     warnings: string[];
+    /** What is against its ports. Empty when the text can't be read. */
+    ports: PortFinding[];
     /** Why nothing was changed, or why the text can't be deployed. */
     error: string | null;
     note: string | null;

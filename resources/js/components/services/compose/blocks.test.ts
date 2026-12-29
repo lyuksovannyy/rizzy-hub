@@ -16,7 +16,9 @@ import {
     stillTyped,
 } from '@/components/services/compose/ServiceBlockDialog';
 import { readAfter, readCurrent } from '@/components/services/compose/useComposeBlocks';
+import { portsOf } from '@/components/services/compose/PortFindings';
 import type { ComposeAnswer, ComposeBlock } from '@/types/compose';
+import type { PortFinding } from '@/types/ports';
 
 const block: ComposeBlock = {
     service: 'web',
@@ -36,10 +38,10 @@ const block: ComposeBlock = {
     update_reason: null,
     reason: null,
 };
-const answer: ComposeAnswer = { compose: 'x', env: '', blocks: [], warnings: [], error: null, note: null };
+const answer: ComposeAnswer = { compose: 'x', env: '', blocks: [], warnings: [], ports: [], error: null, note: null };
 
 test('a file that is broken while it is typed keeps the services it had', () => {
-    const before = { blocks: [block], warnings: [], error: null };
+    const before = { blocks: [block], warnings: [], ports: [], error: null };
 
     expect(readAfter(before, { ...answer, error: 'line 3' })).toMatchObject({ blocks: [block], stale: true });
     // Readable, but not deployable: its services are known.
@@ -49,6 +51,35 @@ test('a file that is broken while it is typed keeps the services it had', () => 
         stale: false,
     });
     expect(readAfter(before, { ...answer, compose: ' \n' })).toMatchObject({ blocks: [], stale: false });
+});
+
+const taken: PortFinding = {
+    severity: 'error',
+    service: 'web',
+    other: null,
+    line: 5,
+    block_line: 4,
+    port: 80,
+    message: 'Port 80 on home belongs to the proxy.',
+};
+
+test("a file that can't be read has no findings", () => {
+    const before = { blocks: [block], warnings: [], ports: [taken], error: null };
+
+    expect(readAfter(before, { ...answer, blocks: [block], ports: [taken] }).ports).toEqual([taken]);
+    expect(readAfter(before, { ...answer, ports: [taken], error: 'line 3' })).toMatchObject({
+        blocks: [block],
+        ports: [],
+        stale: true,
+    });
+});
+
+test('a port two services publish is said in both', () => {
+    const twice = { ...taken, service: 'api', other: 'web' };
+
+    expect(portsOf('web', [taken, twice])).toEqual([taken, twice]);
+    expect(portsOf('api', [taken, twice])).toEqual([twice]);
+    expect(portsOf('db', [taken, twice])).toEqual([]);
 });
 
 test('only details that were changed are sent, and an emptied one is sent empty', () => {
@@ -107,7 +138,7 @@ test('adding a database says what came and that nothing is stored', () => {
 });
 
 test('a service is opened from the text as it is now, not from an answer typing has overtaken', async () => {
-    const read = (text: string) => ({ blocks: [{ ...block, text }], warnings: [], error: null });
+    const read = (text: string) => ({ blocks: [{ ...block, text }], warnings: [], ports: [], error: null });
     let compose = 'old';
     const ask = vi.fn(async ({ compose: asked }: { compose: string }) => {
         if (asked === 'typed') compose = 'typed on';

@@ -57,6 +57,14 @@ export function placeAt(shown: string, offset: number): { lineNumber: number; co
     return { lineNumber: lines.length, column: lines[lines.length - 1].length + 1 };
 }
 
+/** Where line `line`, from 1, of a plain field's text begins. A line past the end means the last one. */
+export function startOfLine(shown: string, line: number): { offset: number; lineNumber: number } {
+    const lines = shown.split('\n');
+    const lineNumber = Math.min(Math.max(line, 1), lines.length);
+
+    return { offset: lines.slice(0, lineNumber - 1).reduce((sum, { length }) => sum + length + 1, 0), lineNumber };
+}
+
 /** Whether the character at `index` is the second half of a pair, or the \n of a \r\n. */
 function splitsPair(text: string, index: number): boolean {
     const [before, after] = [text.charCodeAt(index - 1), text.charCodeAt(index)];

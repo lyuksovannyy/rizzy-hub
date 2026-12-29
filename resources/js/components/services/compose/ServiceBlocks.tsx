@@ -19,6 +19,7 @@ import type { EngineChoice } from '@/lib/engines';
 import { moreAbout, updateAction } from '@/lib/imageUpdates';
 import type { BlockCheck, ComposeBlock } from '@/types/compose';
 import type { ImageStanding, ImageStandings } from '@/types/maintenance';
+import type { PortFinding } from '@/types/ports';
 
 const titleOf = ({ service, display }: ComposeBlock) => display.name || service;
 
@@ -114,19 +115,22 @@ export default function ServiceBlocks({
 }) {
     const [adding, setAdding] = useState(false);
     const [asking, setAsking] = useState<string | null>(null);
-    const [editing, setEditing] = useState<{ block: ComposeBlock; blocks: ComposeBlock[]; compose: string } | null>(
-        null,
-    );
+    const [editing, setEditing] = useState<{
+        block: ComposeBlock;
+        blocks: ComposeBlock[];
+        ports: PortFinding[];
+        compose: string;
+    } | null>(null);
     const now = { compose: texts.compose, env: texts.env };
     const stale = read.stale ? 'The Compose file has a mistake. Fix it first.' : null;
     const edit = async (name: string) => {
         setAsking(name);
         onNote(null);
         try {
-            const { blocks, compose, stale } = await read.current();
+            const { blocks, ports, compose, stale } = await read.current();
             const block = blocks.find(({ service }) => service === name);
             // Otherwise its card is gone by now, or says why it can't be edited.
-            if (block && !stale && !block.reason) setEditing({ block, blocks, compose });
+            if (block && !stale && !block.reason) setEditing({ block, blocks, ports, compose });
         } catch {
             onNote(`The hub did not answer, so ${name} can't be edited yet. Try again.`);
         } finally {

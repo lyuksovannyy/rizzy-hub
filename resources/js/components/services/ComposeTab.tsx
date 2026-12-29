@@ -49,7 +49,7 @@ export default function ComposeTab({
     const read = useComposeBlocks({
         service: service.uuid,
         texts,
-        saved: { blocks, warnings: stack.warnings, error: stack.error },
+        saved: { blocks, warnings: stack.warnings, ports: stack.ports, error: stack.error },
         active,
     });
     const [note, setNote] = useState<string | null>(null);

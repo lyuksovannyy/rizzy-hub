@@ -3,7 +3,7 @@ import { lazy, Suspense, useImperativeHandle, useRef, useState } from 'react';
 import type { Ref, RefObject } from 'react';
 
 import ResizeHandle from '@/components/ui/ResizeHandle';
-import { clampLines, codeSize, plainBreaks, readLines, textInField, wholeLine } from '@/lib/editorLines';
+import { clampLines, codeSize, plainBreaks, readLines, startOfLine, textInField, wholeLine } from '@/lib/editorLines';
 import type { SharedProps } from '@/types';
 
 export type CodeLanguage = 'yaml' | 'ini' | 'shell' | 'plaintext';
@@ -13,6 +13,14 @@ export interface EditorHandle {
     text(): string;
     /** Puts another text in. The cursor, the scroll position and undo survive, and `onChange` hears of it. */
     replace(text: string): void;
+    /** Puts the cursor on a line, from 1, and shows it. A line past the end means the last one. */
+    reveal(line: number): void;
+}
+
+/** A line to mark: something under the editor says what is wrong with it. */
+export interface LineMark {
+    line: number;
+    severity: 'error' | 'warning';
 }
 
 export interface CodeEditorProps {
@@ -35,6 +43,8 @@ export interface CodeEditorProps {
     /** Remembers the height in this browser, per account, under this name. */
     sizeKey?: string;
     handle?: Ref<EditorHandle>;
+    /** They move with the text until others are given. The plain field shows none. */
+    marks?: LineMark[];
 }
 
 /** What both forms of the field draw: its size, and the text it has now. */
@@ -106,8 +116,16 @@ function PlainEditor({
                 if (plain.current) plain.current.value = text;
                 onChange?.(text);
             },
+            reveal: (line) => {
+                const field = plain.current;
+                if (!field) return;
+                const { offset, lineNumber } = startOfLine(field.value, line);
+                field.setSelectionRange(offset, offset);
+                field.focus();
+                field.scrollTo({ top: Math.max(0, lineNumber - Math.ceil(lines / 2)) * lineHeight, left: 0 });
+            },
         }),
-        [defaultValue, onChange, plain],
+        [defaultValue, onChange, plain, lines, lineHeight],
     );
 
     return (

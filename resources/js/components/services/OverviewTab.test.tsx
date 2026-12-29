@@ -128,7 +128,7 @@ const overview = (props: Partial<ComponentProps<typeof OverviewTab>>) =>
                 machine="nas"
                 target="local"
                 latest={null}
-                stack={{ volumes: [], warnings: [], error: null, apps: [], displays: {} }}
+                stack={{ volumes: [], warnings: [], ports: [], error: null, apps: [], displays: {} }}
                 updates={{}}
                 undeployed={[]}
                 detected={[]}
@@ -146,7 +146,7 @@ const overview = (props: Partial<ComponentProps<typeof OverviewTab>>) =>
     );
 
 test('an unreadable Compose file is said, and nothing is claimed about the data', () => {
-    const stack = { volumes: [], warnings: [], error: 'invalid compose file', apps: [], displays: {} };
+    const stack = { volumes: [], warnings: [], ports: [], error: 'invalid compose file', apps: [], displays: {} };
     const unread = overview({ stack, containers: { list: [], error: 'timed out' } });
     expect(unread).toContain('Could not read the Compose file');
     expect(unread).toContain('Open Compose');

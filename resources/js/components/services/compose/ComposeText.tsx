@@ -1,12 +1,14 @@
 import { router } from '@inertiajs/react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { withVariables } from '@/components/services/compose/EnvironmentText';
 import LiveEditor from '@/components/services/compose/LiveEditor';
 import { restoreQuestion } from '@/components/services/compose/RepositoryFiles';
+import PortFindings, { marksOf } from '@/components/services/compose/PortFindings';
 import type { ComposeBlocks } from '@/components/services/compose/useComposeBlocks';
 import type { ServiceTexts } from '@/components/services/useServiceTexts';
 import Button from '@/components/ui/Button';
+import type { EditorHandle } from '@/components/ui/CodeEditor';
 import Menu, { MenuChoice, MenuHeading } from '@/components/ui/Menu';
 import Icon from '@/components/ui/Icon';
 import SectionHeader from '@/components/ui/SectionHeader';
@@ -15,8 +17,11 @@ import { confirm } from '@/lib/confirm';
 import { askable, fileUrl } from '@/lib/gitSource';
 import { getJson } from '@/lib/http';
 import type { GitSource } from '@/types';
+import type { PortFinding } from '@/types/ports';
 
 const EXAMPLE = 'services:\n  web:\n    image: docker.io/library/nginx:1.27\n    ports:\n      - "8080:80"';
+
+const lineOf = ({ line }: PortFinding) => line;
 
 /** The hub says so of each variable the file reads and nothing sets. */
 const UNSET = /^(\w+) is not set; using an empty string$/;
@@ -55,6 +60,8 @@ export default function ComposeText({
         if (refusal) error.current?.scrollIntoView({ block: 'center' });
     }, [refusal]);
 
+    const editor = useRef<EditorHandle>(null);
+    const marks = useMemo(() => marksOf(read.ports, lineOf), [read.ports]);
     const { unset, others } = unsetIn(read.warnings);
     const addUnset = () => {
         texts.setEnv(withVariables(texts.env, unset), 'edit');
@@ -96,18 +103,27 @@ export default function ComposeText({
             {opening ? (
                 <Skeleton className="h-80" />
             ) : (
-                <LiveEditor
-                    text={compose}
-                    revision={revisions.compose}
-                    onChange={(text) => setCompose(text, 'typing')}
-                    label="Compose file"
-                    language="yaml"
-                    rows={18}
-                    sizeKey="compose"
-                    placeholder={EXAMPLE}
-                />
+                // Below the text: a file is wrong half of the time while it is typed, and nothing may move then.
+                <div>
+                    <LiveEditor
+                        text={compose}
+                        revision={revisions.compose}
+                        onChange={(text) => setCompose(text, 'typing')}
+                        label="Compose file"
+                        language="yaml"
+                        rows={18}
+                        sizeKey="compose"
+                        placeholder={EXAMPLE}
+                        editor={editor}
+                        marks={marks}
+                    />
+                    <PortFindings
+                        findings={read.ports}
+                        lineOf={lineOf}
+                        onLine={(line) => editor.current?.reveal(line)}
+                    />
+                </div>
             )}
-            {/* Below the text: a file is wrong half of the time while it is typed, and nothing may move then. */}
             {refusal ? (
                 <p ref={error} role="alert" className="error whitespace-pre-line">
                     {refusal}

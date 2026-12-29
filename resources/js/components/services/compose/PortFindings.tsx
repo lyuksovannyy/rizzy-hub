@@ -1,0 +1,84 @@
+import { FindingSign, findingTone } from '@/components/network/PortFindingLine';
+import { cn } from '@/lib/utils';
+import type { PortFinding } from '@/types/ports';
+
+/** Errors before warnings, each in the order of the file. */
+const inOrder = (findings: PortFinding[]) =>
+    (['error', 'warning'] as const).flatMap((severity) => findings.filter((finding) => finding.severity === severity));
+
+/** What concerns one service: a port it publishes, or one another service publishes as well. */
+export const portsOf = (name: string, findings: PortFinding[]) =>
+    findings.filter(({ service, other }) => service === name || other === name);
+
+/** What the editor marks: each finding that stands on a line. */
+export const marksOf = (findings: PortFinding[], lineOf: (finding: PortFinding) => number | null) =>
+    findings.flatMap((finding) => {
+        const line = lineOf(finding);
+        return line === null ? [] : [{ line, severity: finding.severity }];
+    });
+
+/** What the hub has against the ports of a Compose text, right under its editor. */
+export default function PortFindings({
+    findings,
+    lineOf,
+    onLine,
+}: {
+    findings: PortFinding[];
+    /** The line in the text above, whole file or block. */
+    lineOf: (finding: PortFinding) => number | null;
+    onLine: (line: number) => void;
+}) {
+    const ordered = inOrder(findings);
+
+    return (
+        <>
+            {/* Always there, or its first words would not be read. Without the lines: every Enter above a port moves them. */}
+            <p role="status" className="sr-only">
+                {ordered.map(({ message }) => message).join(' ')}
+            </p>
+            {ordered.length > 0 && (
+                <ul aria-label="Ports" className="mt-3 space-y-2 text-sm">
+                    {ordered.map((finding, index) => {
+                        const line = lineOf(finding);
+                        return (
+                            <li
+                                key={index}
+                                className={cn(
+                                    'flex gap-x-2',
+                                    findingTone[finding.severity],
+                                    line !== null && 'max-sm:flex-col sm:items-baseline',
+                                )}
+                            >
+                                <span
+                                    className={cn(
+                                        'relative flex shrink-0 items-center gap-x-2',
+                                        line === null && 'h-[1lh] self-start',
+                                    )}
+                                >
+                                    <FindingSign severity={finding.severity} />
+                                    {line !== null && (
+                                        <button
+                                            type="button"
+                                            className="tap self-baseline font-medium tabular-nums underline underline-offset-2"
+                                            onClick={() => onLine(line)}
+                                        >
+                                            Line {line}
+                                        </button>
+                                    )}
+                                </span>
+                                <span
+                                    className={cn(
+                                        'min-w-0',
+                                        line !== null && 'max-sm:pl-5.5 max-sm:pointer-coarse:-mt-2.5',
+                                    )}
+                                >
+                                    {finding.message}
+                                </span>
+                            </li>
+                        );
+                    })}
+                </ul>
+            )}
+        </>
+    );
+}

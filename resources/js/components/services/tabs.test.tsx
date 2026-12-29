@@ -67,7 +67,7 @@ test('Deployments comes after Compose, and an address of the old Databases tab o
 test('the machine goes by its name, and backups without a destination are not called backups', () => {
     const volumes = [{ service: 'web', kind: 'named' as const, source: 'shop-ab12cd_data', target: '/data' }];
     const page = open('', {
-        stack: { volumes, warnings: [], error: null, apps: [], displays: {} },
+        stack: { volumes, warnings: [], ports: [], error: null, apps: [], displays: {} },
         containers: { list: [], error: 'timed out' },
     });
     expect(page).toContain('Could not read the containers on Hub.');
