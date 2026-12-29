@@ -1133,7 +1133,7 @@ fn ports(service: &str, value: Option<&Value>) -> Result<Vec<String>> {
                 invalid(
                     "port",
                     &format!(
-                        "{service}: entry {} under `ports` is not a port such as 8080:80. Check it and its variables",
+                        "{service}: entry {} under `ports` is not a port such as 8080:80: check it and its variables",
                         at + 1
                     ),
                 )
@@ -1934,11 +1934,11 @@ services:
 
                 assert_eq!(
                     error.to_string(),
-                    "invalid port: web: entry 2 under `ports` is not a port such as 8080:80. Check it and its variables"
+                    "invalid port: web: entry 2 under `ports` is not a port such as 8080:80: check it and its variables"
                 );
                 assert_eq!(
                     crate::compose_errors::explain(&error, &yaml),
-                    "Line 4: web: entry 2 under `ports` is not a port such as 8080:80. Check it and its variables"
+                    "Line 4: web: entry 2 under `ports` is not a port such as 8080:80: check it and its variables"
                 );
             }
         }

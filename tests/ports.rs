@@ -1412,7 +1412,7 @@ async fn a_live_answer_says_nothing_of_the_environment(app: Application) -> lara
         let answer = asked(&publishing(&port)).await;
         assert_eq!(
             answer["error"],
-            "Line 4: web: entry 1 under `ports` is not a port such as 8080:80. Check it and its variables"
+            "Line 4: web: entry 1 under `ports` is not a port such as 8080:80: check it and its variables"
         );
         assert_eq!(answer["blocks"][0]["ports"], json!([port]));
         assert_eq!(answer["ports"], json!([]));
