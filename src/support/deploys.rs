@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use hub_ops::archive;
 use hub_ops::compose::{self, Step};
@@ -55,6 +56,46 @@ const UNDER_WAY: [&str; 2] = ["queued", "running"];
 /// find the service free and one that finishes at that moment doesn't miss the waiting deploy.
 /// The scheduler is another process with a lock of its own; `claim` says how those two agree.
 pub(crate) static HANDOVER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// The services of which somebody starts a container by hand right now. No operation begins on one
+/// meanwhile: it could start a container on the same data. Only the web server does this, and only what
+/// it claims itself waits for it.
+static IN_HAND: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
+
+fn in_hand() -> MutexGuard<'static, BTreeSet<u64>> {
+    IN_HAND.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Keeps a service in `IN_HAND` until dropped, also when whoever asked for it is gone.
+struct InHand(u64);
+
+impl Drop for InHand {
+    fn drop(&mut self) {
+        in_hand().remove(&self.0);
+    }
+}
+
+/// Does `work`, which starts a container of the service, unless something goes on with the service. Then
+/// the answer is `None`, and nothing begins before the work is done.
+pub(crate) async fn by_hand<T>(
+    service: &Service,
+    hub: &Hub,
+    work: impl Future<Output = T>,
+) -> laravel::Result<Option<T>> {
+    let held = {
+        let _handover = HANDOVER.lock().await;
+        if busy(service).await? || !in_hand().insert(service.id) {
+            return Ok(None);
+        }
+        InHand(service.id)
+    };
+    let done = work.await;
+    drop(held);
+    // A push may have come meanwhile.
+    task::background(run_waiting(service.id, hub.clone()))?;
+
+    Ok(Some(done))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -509,7 +550,7 @@ async fn claim_for(
     };
     let _handover = HANDOVER.lock().await;
     recover().await?;
-    if in_the_way().exists().await? || backups::is_under_way(service.id).await? {
+    if in_hand().contains(&service.id) || in_the_way().exists().await? || backups::is_under_way(service.id).await? {
         return Ok(None);
     }
 
@@ -696,7 +737,10 @@ pub(crate) async fn run_waiting(service_id: u64, hub: Hub) -> laravel::Result<()
 /// that waited for a restore that failed ends here instead: the volumes may be half restored.
 /// When what it waited for was given up and something else runs by now, it goes on waiting.
 async fn hand_over(service_id: u64) -> laravel::Result<Option<u64>> {
-    while !is_under_way(service_id).await? && !backups::is_under_way(service_id).await? {
+    while !in_hand().contains(&service_id)
+        && !is_under_way(service_id).await?
+        && !backups::is_under_way(service_id).await?
+    {
         let Some(mut deployment) = waiting(service_id).await? else {
             return Ok(None);
         };

@@ -1073,8 +1073,21 @@ pub async fn act(
     match (action, service.as_ref().zip(keeper)) {
         // A restart starts one that was stopped, too.
         (Start | Restart, _) => {
-            refuse_starting(machine, service.as_ref(), container).await?;
-            run().await
+            let start = async {
+                refuse_starting(machine, service.as_ref(), container).await?;
+                run().await
+            };
+            let Some(service) = &service else {
+                return start.await;
+            };
+            match deploys::by_hand(service, hub, start).await {
+                Ok(Some(done)) => done,
+                Ok(None) => Err(deploys::busy_message(service)
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .to_owned()),
+                Err(error) => Err(error.to_string()),
+            }
         }
         (Stop | Remove, Some((service, keeper))) if container.name == outpost_container(service, keeper.kind()) => {
             keeper.leaving(true).await.map_err(|e| e.to_string())?;

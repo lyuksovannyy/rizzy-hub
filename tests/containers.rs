@@ -7,7 +7,9 @@ use std::path::PathBuf;
 use std::sync::LazyLock;
 use std::time::Duration;
 
+use app::config::hub::Hub;
 use app::models::{Backup, Database, DatabaseBackup, Deployment, Project, Server, Service, User};
+use app::support::deploys;
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -41,6 +43,7 @@ case "$*" in
     "exec --interactive "*)
         for name; do [ "$name" = sh ] && break; container=$name; done
         echo $$ > "$here/shell-in-$container"; exec yes ;;
+    "start id-of-stack-slow") while [ -e "$here/slow-start" ]; do sleep 0.02; done ;;
     "inspect --type container gone") echo "Error: no such container gone" >&2; exit 125 ;;
     "inspect --type container "*) cat "$here/podman-containers.json" ;;
     "images "*) echo 1; echo 1; echo 2 ;;
@@ -467,6 +470,41 @@ async fn containers_are_left_alone_while_the_hub_works_on_them(app: Application)
     dump.delete().await?;
     act("main-db-x1", "stop").await;
     assert!(asked("podman", "stop id-of-main-db-x1"));
+
+    Ok(())
+}
+
+/// Two containers on the same data would be the end of it.
+#[laravel::test(app = app)]
+async fn nothing_begins_while_somebody_starts_a_container_by_hand(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let service = service().await?;
+    let hub = app.config().section::<Hub>().clone();
+    std::fs::write(BIN.join("slow-start"), "")?;
+    let starting = async {
+        app.post("/containers/local/stack-slow/actions")
+            .with_cookies_from(&session)
+            .from("/containers")
+            .form([("action", "start")])
+            .await
+            .assert_redirect_to("/containers");
+        Ok::<_, laravel::Error>(())
+    };
+    let meanwhile = async {
+        while !asked("podman", "start id-of-stack-slow") {
+            laravel::task::sleep(Duration::from_millis(20)).await;
+        }
+        let stop = deploys::start_if_free(&service, deploys::Action::Stop, hub.clone()).await?;
+        std::fs::remove_file(BIN.join("slow-start"))?;
+        assert!(stop.is_none());
+        Ok::<_, laravel::Error>(())
+    };
+    let (started, looked) = tokio::join!(starting, meanwhile);
+    started?;
+    looked?;
+
+    let stop = deploys::start_if_free(&service, deploys::Action::Stop, hub).await?;
+    assert!(stop.is_some(), "it is through");
 
     Ok(())
 }
