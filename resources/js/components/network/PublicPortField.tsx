@@ -5,28 +5,29 @@ import { answersItself, inWords, useFieldError } from '@/lib/fieldErrors';
 import type { PortFinding } from '@/types/ports';
 
 const LABEL = 'Public port (optional)';
-const PLACEHOLDER = 'same as the service port';
 
-/** The port the proxy opens for a TCP or UDP name. Left empty it is the service port. */
+/** The port the proxy opens for a TCP or UDP name. Left empty it is the port it leads to. */
 export default function PublicPortField({
     value,
     onChange,
     finding,
     asked,
+    placeholder = 'same as the service port',
     error: given,
 }: {
     value: string;
     onChange: (port: string) => void;
     /** What the hub has against it as it is typed. */
     finding: PortFinding | null;
-    /** Changes with the service port, the type and the host name, which an empty one is judged by. */
+    /** Changes with the port it leads to, the type and the host name, which an empty one is judged by. */
     asked?: string;
+    placeholder?: string;
     error?: string;
 }) {
     const id = useId();
     const [error, changed] = useFieldError(given);
     const [typing, setTyping] = useState(false);
-    // Left empty it is the service port, so a refusal is answered in the fields that decide it.
+    // Left empty it stands for another field, so a refusal is answered in the fields that decide it.
     useEffect(() => {
         if (!value) changed();
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -46,7 +47,7 @@ export default function PublicPortField({
                 type="number"
                 min={1}
                 max={65535}
-                placeholder={PLACEHOLDER}
+                placeholder={placeholder}
                 aria-invalid={error || isTaken ? true : undefined}
                 aria-describedby={error || finding ? `${id}-line` : undefined}
                 value={value}
@@ -59,7 +60,7 @@ export default function PublicPortField({
             />
             {error ? (
                 <p id={`${id}-line`} role="alert" className="error">
-                    {inWords(error, LABEL, 'Type', PLACEHOLDER)}
+                    {inWords(error, LABEL, 'Type', placeholder)}
                 </p>
             ) : (
                 finding && <PortFindingLine id={`${id}-line`} finding={finding} />

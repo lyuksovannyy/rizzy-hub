@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vite-plus/test';
 
 import type { HostnameOptions } from '@/components/network/hostnames';
 import type { Host, Protocol } from '@/components/network/hosts';
-import { usePortCheck } from '@/components/network/usePortCheck';
+import { useOutsidePortCheck, usePortCheck } from '@/components/network/usePortCheck';
 import { getJson } from '@/lib/http';
 import { stage } from '@/test/stage';
 import type { PortCheck, PortFinding } from '@/types/ports';
@@ -139,4 +139,38 @@ test('an edited domain is asked about by its UUID, not by its name', async () =>
     const { pause } = form({ port: '8080', protocol: 'tcp', hostname: 'db.lan', host: { uuid: 'd1' } as Host });
     await pause();
     expect(asked()).toEqual([{ port: '8080', protocol: 'tcp', domain: 'd1' }]);
+});
+
+test('the public port of an outside route is asked about at the proxy that opens it', async () => {
+    const typed = { protocol: 'tcp' as Protocol, target: '', publicPort: '', hostname: 'nas.lan', options };
+    let proxy = 'p1';
+    const draw = stage(() => useOutsidePortCheck(proxy, typed));
+    const pause = async () => {
+        draw();
+        await vi.advanceTimersByTimeAsync(500);
+        return draw();
+    };
+    // No target yet, a name that has only begun, and a web route.
+    await pause();
+    Object.assign(typed, { target: '192.168.1.20:9000', hostname: 'na' });
+    await pause();
+    Object.assign(typed, { hostname: 'nas.lan', protocol: 'http' });
+    await pause();
+    expect(getJson).not.toHaveBeenCalled();
+
+    typed.protocol = 'tcp';
+    expect((await pause()).public_finding).toEqual(against(9000));
+    proxy = 'p2';
+    expect(draw().public_finding).toBeNull();
+    typed.publicPort = '8080';
+    await pause();
+    const target = '192.168.1.20:9000';
+    expect(asked()).toEqual([
+        { protocol: 'tcp', target, hostname: 'nas.lan' },
+        { protocol: 'tcp', target, hostname: 'nas.lan', public_port: '8080' },
+    ]);
+    expect(vi.mocked(getJson).mock.calls.at(-1)).toEqual([
+        expect.stringMatching(/^\/proxies\/p2\/port-checks\?/),
+        { 'X-Hub-Poll': '1' },
+    ]);
 });

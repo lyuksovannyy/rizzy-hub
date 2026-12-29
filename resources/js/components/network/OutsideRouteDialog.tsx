@@ -8,8 +8,10 @@ import HostnameField from '@/components/network/HostnameField';
 import { protocolLabel, targetOf } from '@/components/network/hosts';
 import type { Host, Protocol, ProxyChoice } from '@/components/network/hosts';
 import { ADD_MIDDLEWARE, useMiddlewares } from '@/components/network/MiddlewareFields';
+import PublicPortField from '@/components/network/PublicPortField';
 import { useCloudflare } from '@/components/network/useCloudflare';
 import { useHostnames } from '@/components/network/useHostnames';
+import { NOBODY, useOutsidePortCheck } from '@/components/network/usePortCheck';
 import { Checkbox } from '@/components/ui/base/checkbox';
 import Dialog from '@/components/ui/Dialog';
 import SelectField from '@/components/ui/SelectField';
@@ -44,9 +46,6 @@ export default function OutsideRouteDialog({
     );
 }
 
-/** It has no names yet and lends none. */
-const outside = { uuid: null, name: '', internal_host: null };
-
 /** Adds an outside route, or changes `host`. Mounted with its dialog, so every opening starts afresh. */
 export function OutsideRouteForm({
     host,
@@ -69,6 +68,9 @@ export function OutsideRouteForm({
             : undefined;
     const raw = protocol !== 'http';
     const { options, failed } = useHostnames(null, null, { host });
+    const [publicPort, setPublicPort] = useState(String(host?.public_port ?? ''));
+    const [target, setTarget] = useState(host ? `${targetOf(host, false)}:${host.port}` : '');
+    const check = useOutsidePortCheck(chosen, { protocol, target, publicPort, hostname, options, host });
     const [proxiedError, setProxiedError] = useState<string>();
     const { proxied, mark, note, noteId } = useCloudflare({ hostname, protocol, options, host, error: proxiedError });
     const middlewares = useMiddlewares({ host, protocol, proxied, onCreating });
@@ -100,7 +102,7 @@ export function OutsideRouteForm({
                         ) : (
                             <HostnameField
                                 placeholder="nas.lan"
-                                service={outside}
+                                service={NOBODY}
                                 options={options}
                                 failed={failed}
                                 value={hostname}
@@ -136,13 +138,11 @@ export function OutsideRouteForm({
                                     />
                                 )}
                                 {raw && (
-                                    <Field
-                                        label="Public port (optional)"
-                                        name="public_port"
-                                        type="number"
-                                        min={1}
-                                        max={65535}
-                                        defaultValue={host?.public_port}
+                                    <PublicPortField
+                                        value={publicPort}
+                                        onChange={setPublicPort}
+                                        finding={check.public_finding}
+                                        asked={check.public_asked}
                                         placeholder="same as the target"
                                         error={errors.public_port}
                                     />
@@ -172,7 +172,8 @@ export function OutsideRouteForm({
                         <Field
                             label="Target"
                             name="target"
-                            defaultValue={host && `${targetOf(host, false)}:${host.port}`}
+                            value={target}
+                            onChange={(event) => setTarget(event.target.value)}
                             placeholder={raw ? '127.0.0.1:25565' : '127.0.0.1:8443'}
                             autoComplete="off"
                             autoCapitalize="none"

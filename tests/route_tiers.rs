@@ -159,6 +159,7 @@ const NETWORK: Area = Area {
         "/hostnames",
         "/proxies",
         "/middlewares",
+        "/proxies/{proxy}/port-checks",
         "/middleware-choices",
         "/local-dns",
         "/domains",

@@ -76,6 +76,7 @@ pub mod passkeys;
 pub mod project_backup_settings;
 pub mod projects;
 pub mod proxies;
+pub mod proxy_port_checks;
 pub mod proxy_routes;
 pub mod proxy_syncs;
 pub mod recovery_keys;
