@@ -47,7 +47,7 @@ function questions(service: NamedService, { port, protocol, publicPort, hostname
  * What the hub has against the typed ports, asked for once typing pauses. Each of the two goes as soon as
  * what it was about changes, and only then. Without an answer there is none: the hub still checks on save.
  */
-export function usePortCheck(service: NamedService, asked: Asked): PortCheck {
+export function usePortCheck(service: NamedService, asked: Asked): PortCheck & { public_asked?: string } {
     const about = questions(service, asked);
     const [answer, setAnswer] = useState<(PortCheck & { port: string; publicPort: string }) | null>(null);
     const url = `/services/${service.uuid}/port-checks`;
@@ -72,5 +72,7 @@ export function usePortCheck(service: NamedService, asked: Asked): PortCheck {
     return {
         finding: answer && answer.port === port ? answer.finding : null,
         public_finding: isAnswered ? answer.public_finding : null,
+        /** What the public port is asked about: another one, and what was said of it is about something else. */
+        public_asked: publicPort,
     };
 }

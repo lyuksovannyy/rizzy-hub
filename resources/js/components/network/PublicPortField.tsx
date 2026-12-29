@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 
 import PortFindingLine from '@/components/network/PortFindingLine';
 import { answersItself, inWords, useFieldError } from '@/lib/fieldErrors';
@@ -12,17 +12,25 @@ export default function PublicPortField({
     value,
     onChange,
     finding,
+    asked,
     error: given,
 }: {
     value: string;
     onChange: (port: string) => void;
     /** What the hub has against it as it is typed. */
     finding: PortFinding | null;
+    /** Changes with the service port, the type and the host name, which an empty one is judged by. */
+    asked?: string;
     error?: string;
 }) {
     const id = useId();
     const [error, changed] = useFieldError(given);
     const [typing, setTyping] = useState(false);
+    // Left empty it is the service port, so a refusal is answered in the fields that decide it.
+    useEffect(() => {
+        if (!value) changed();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [asked]);
     const isTaken = finding?.severity === 'error' && !typing;
 
     return (

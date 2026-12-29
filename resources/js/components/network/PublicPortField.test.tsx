@@ -45,3 +45,23 @@ test('a refusal hides the finding until something is typed', () => {
     input().onBlur();
     expect(input()['aria-invalid']).toBe(true);
 });
+
+test('a refusal of an empty port goes once what it stood for changes', () => {
+    let props = { value: '', onChange: vi.fn(), finding: null as PortFinding | null, asked: 'port=1883' };
+    const draw = stage(() => PublicPortField({ ...props, error: 'This proxy already uses that port.' }));
+    const alert = () => elementsIn(draw()).find(({ props }) => props.role === 'alert');
+
+    // The first drawing is the dialog's own, before anything was sent.
+    draw();
+    props = { ...props, asked: 'port=8084', finding };
+    expect(alert()).toBeUndefined();
+    expect(elementsIn(draw()).some(({ type }) => type === PortFindingLine)).toBe(true);
+});
+
+test('a refusal of a typed port stays while the service port changes', () => {
+    let props = { value: '5432', onChange: vi.fn(), finding: null, asked: 'port=1883' };
+    const draw = stage(() => PublicPortField({ ...props, error: 'This proxy already uses that port.' }));
+    draw();
+    props = { ...props, asked: 'port=8084' };
+    expect(elementsIn(draw()).some(({ props }) => props.role === 'alert')).toBe(true);
+});

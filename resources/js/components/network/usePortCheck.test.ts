@@ -94,7 +94,7 @@ test('typing a host name leaves the finding of the service port', async () => {
     const { type, pause } = form({ port: '8080', protocol: 'tcp', hostname: 'db.lan' });
     expect((await pause()).public_finding).toEqual(against(9000));
 
-    expect(type({ hostname: 'dbs.lan' })).toEqual({ finding: against(8080), public_finding: null });
+    expect(type({ hostname: 'dbs.lan' })).toMatchObject({ finding: against(8080), public_finding: null });
     await pause();
     expect(asked().map(({ hostname }) => hostname)).toEqual(['db.lan', 'dbs.lan']);
 });

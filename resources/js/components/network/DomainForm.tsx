@@ -117,6 +117,7 @@ export function DomainForm({
                                     value={publicPort}
                                     onChange={setPublicPort}
                                     finding={check.public_finding}
+                                    asked={check.public_asked}
                                     error={errors.public_port}
                                 />
                             )}
