@@ -12,7 +12,7 @@ use crate::config::hub::Hub;
 use crate::http::handlers::operation_logs::reason;
 use crate::models::{ManagedDnsRecord, Proxy, Server, ServiceDomain};
 use crate::support::proxy_removals::{self, Way};
-use crate::support::{looks, proxies, proxy_ports, routing};
+use crate::support::{looks, proxies, routing};
 
 /// Every proxy with how many hosts it serves, and the machines that could run one.
 pub async fn index() -> laravel::Result<Page> {
@@ -136,15 +136,13 @@ pub async fn update(
     if lan_address.is_some_and(|address| address.parse().is_ok_and(hub_ops::proxy::is_wireguard)) {
         invalid!(lan_address => "That is an address in the hub's WireGuard network, where devices at home can't reach it. Use the one your router gave the server.");
     }
-    // Its DNS server comes to a new address with it, and a stopped service there has its port still.
     let new_address = lan_address
-        .filter(|address| proxy.dns && proxy.lan_address.as_deref() != Some(*address))
+        .filter(|address| proxy.lan_address.as_deref() != Some(*address))
         .and_then(|address| address.parse::<std::net::Ipv4Addr>().ok());
-    if let Some(address) = new_address {
-        let server = Server::find_or_fail(proxy.server_id).await?;
-        if let Some(finding) = Box::pin(proxy_ports::finding_for_dns(&server, [address])).await? {
-            invalid!(lan_address => finding.message);
-        }
+    if let Some(address) = new_address
+        && let Some(refusal) = Box::pin(proxies::against_lan_address(&proxy, address)).await?
+    {
+        invalid!(lan_address => refusal);
     }
     // Without one its names go on over WireGuard and through the other proxies, if anything answers
     // them at all.

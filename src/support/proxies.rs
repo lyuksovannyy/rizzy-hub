@@ -1957,6 +1957,49 @@ pub fn raw_route_to(
     }
 }
 
+/// What is against `proxy` answering on a new address in its home network: its DNS server and its raw LAN
+/// names come along, and a service may have one of their ports there, also one that is stopped.
+pub async fn against_lan_address(proxy: &Proxy, address: Ipv4Addr) -> laravel::Result<Option<String>> {
+    let server = Server::find_or_fail(proxy.server_id).await?;
+    if proxy.dns
+        && let Some(finding) = Box::pin(proxy_ports::finding_for_dns(&server, [address])).await?
+    {
+        return Ok(Some(finding.message));
+    }
+
+    let there = [Bind::Address(address)];
+    let raw = ServiceDomain::query()
+        .filter(ServiceDomain::proxy_id.eq(proxy.id))
+        .filter(ServiceDomain::protocol.ne("http"))
+        .filter(ServiceDomain::scope.eq("lan"))
+        .order_by(ServiceDomain::id.asc())
+        .get()
+        .await?;
+    for domain in raw {
+        let (Some(protocol), Ok(port)) = (Protocol::parse(&domain.protocol), u16::try_from(domain.public_port)) else {
+            continue;
+        };
+        let service = match domain.service_id {
+            Some(id) => Service::find(id).await?,
+            None => None,
+        };
+        let listener = Listener::Proxy(service.as_ref());
+        let found = Box::pin(proxy_ports::finding_for_listener(
+            &server, listener, protocol, port, &there,
+        ))
+        .await?;
+        if let Some(finding) = found.filter(Finding::is_error) {
+            let hostname = &domain.hostname;
+            return Ok(Some(format!(
+                "{} The proxy needs it there for {hostname}.",
+                finding.message
+            )));
+        }
+    }
+
+    Ok(None)
+}
+
 /// What the hub itself knows against `proxy` opening the public port of a raw route: ports it never
 /// opens, its other routes, and what services, databases and the hub have on its machine. `service` is
 /// the one the route leads to.

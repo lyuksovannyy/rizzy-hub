@@ -2192,6 +2192,56 @@ async fn a_proxy_and_its_dns_server_take_no_port_of_a_stopped_service(app: Appli
     Ok(())
 }
 
+/// Its raw LAN names go to a new address with the proxy.
+#[laravel::test]
+async fn a_proxys_new_lan_address_takes_no_port_of_a_stopped_service(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let (server, _) = home("lan-address").await?;
+    let mut proxy = proxy_on(&server, Some("192.168.1.7")).await?;
+    update!(proxy { dns: false }).await?;
+    stopped("Game", &publishing("192.168.1.5:25565:25565")).await?;
+    let notes = service("Notes", "").await?;
+    let raw = async |hostname: &str, scope: &str, public_port: i64| {
+        create!(ServiceDomain {
+            service_id: Some(notes.id),
+            proxy: &proxy,
+            hostname,
+            protocol: "tcp",
+            scope,
+            port: 9000,
+            public_port,
+        })
+        .await
+    };
+    raw("near.lan", "lan", 25566).await?;
+    let mut far = raw("far.lan", "lan", 25565).await?;
+    let set_lan = async |address: &str| {
+        app.put(format!("/proxies/{}", proxy.uuid))
+            .with_cookies_from(&session)
+            .from("/proxies")
+            .json(json!({ "lan_address": address }))
+            .await
+    };
+    let lan_address =
+        async || -> laravel::Result<Option<String>> { Ok(Proxy::find_or_fail(proxy.id).await?.lan_address) };
+
+    let refusal = "Port 25565 on home belongs to Game. Game is stopped and keeps the port until you change it \
+                   there or delete Game. The proxy needs it there for far.lan.";
+    set_lan("192.168.1.5")
+        .await
+        .assert_invalid_messages(&[("lan_address", refusal)]);
+    assert_eq!(lan_address().await?.as_deref(), Some("192.168.1.7"));
+    set_lan("192.168.1.6").await.assert_redirect().assert_valid(&[]);
+    assert_eq!(lan_address().await?.as_deref(), Some("192.168.1.6"));
+
+    // One inside WireGuard alone never comes to the home network.
+    update!(far { scope: "internal" }).await?;
+    set_lan("192.168.1.5").await.assert_redirect().assert_valid(&[]);
+    assert_eq!(lan_address().await?.as_deref(), Some("192.168.1.5"));
+
+    Ok(())
+}
+
 /// One that failed keeps its port like one that runs, but never against one that runs.
 #[laravel::test(app = wiki::hub)]
 async fn a_running_service_comes_before_one_that_failed_later(app: Application) -> laravel::Result<()> {
