@@ -204,6 +204,26 @@ test("an old answer doesn't come back before typing pauses", async () => {
     expect(type({ port: '808' })).toMatchObject({ finding: null, is_checked: false });
     expect(type({ port: '80' })).toMatchObject({ finding: null, is_checked: false });
     expect(await pause()).toMatchObject({ finding: against(8080), is_checked: true });
+
+    type({ protocol: 'tcp', publicPort: '9000', hostname: 'db.lan' });
+    expect((await pause()).public_finding).toEqual(against(9000));
+    expect(type({ publicPort: '900' }).public_finding).toBeNull();
+    expect(type({ publicPort: '9000' }).public_finding).toBeNull();
+    expect((await pause()).public_finding).toEqual(against(9000));
+});
+
+test("an old answer about an outside route doesn't come back either", async () => {
+    const route = { protocol: 'tcp' as Protocol, target: 'nas:9000', publicPort: '9000', hostname: 'nas.lan', options };
+    const draw = stage(() => useOutsidePortCheck('p1', route));
+    draw();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(draw().public_finding).toEqual(against(9000));
+    route.publicPort = '900';
+    expect(draw().public_finding).toBeNull();
+    route.publicPort = '9000';
+    expect(draw().public_finding).toBeNull();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(draw().public_finding).toEqual(against(9000));
 });
 
 test('a public port is about who opens it and where it leads, not about what the hub offers', () => {
