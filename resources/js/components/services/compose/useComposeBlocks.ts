@@ -134,18 +134,20 @@ export function useComposeBlocks({
                     .then((read) => current && setRead({ ...read, compose, env, put, against }))
                     .catch(() => current && setFailures((count) => count + 1));
             },
-            // Nobody is typing in a text that was read before.
-            failures > 0 ? AGAIN : isRead ? 0 : PAUSE,
+            // Nobody is typing in a text that was read before, or behind a question.
+            failures > 0 ? AGAIN : isRead || seenIn === 'question' ? 0 : PAUSE,
         );
         return () => {
             current = false;
             clearTimeout(wait);
         };
     }, [ask, compose, env, edited, answered, isRead, seenIn, failures, put, against]);
-    useEffect(() => setFailures(0), [compose, env]);
+    useEffect(() => setFailures(0), [compose, env, look.count]);
 
     return {
         ...shown,
+        /** What is open about a draft: the hub was never told of it yet, or gave no answer and is asked again. */
+        waits: !edited || answered ? null : failures > 0 ? ('unanswered' as const) : isRead ? null : ('asked' as const),
         /** The services of the text as it is now, asked for where they aren't known yet. Throws without an answer. */
         current: () =>
             readCurrent(

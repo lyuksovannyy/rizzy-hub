@@ -1,4 +1,5 @@
 import PortFindings from '@/components/services/compose/PortFindings';
+import type { ComposeBlocks } from '@/components/services/compose/useComposeBlocks';
 import type { ServiceTexts } from '@/components/services/useServiceTexts';
 import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
@@ -12,6 +13,7 @@ export default function DeployDraftDialog({
     texts,
     blank,
     ports,
+    waits,
     onClose,
     onDeploy,
     onRefused,
@@ -22,6 +24,8 @@ export default function DeployDraftDialog({
     blank: boolean;
     /** What the hub has against the ports of the draft. */
     ports: PortFinding[];
+    /** Whether the hub has yet to say so. */
+    waits: ComposeBlocks['waits'];
     onClose: () => void;
     onDeploy: () => void;
     /** The hub refused the save, so nothing is deployed. */
@@ -59,6 +63,12 @@ export default function DeployDraftDialog({
                 {refused.length > 0 && <p className="text-sm">The draft would be saved, but not deployed:</p>}
                 <PortFindings findings={refused} lineOf={() => null} onLine={() => {}} />
             </div>
+            <Reason>
+                {waits === 'asked'
+                    ? "Checking the draft's ports…"
+                    : waits === 'unanswered' &&
+                      "The hub did not answer whether the draft's ports are free. It is asked again."}
+            </Reason>
             <Reason>{reason}</Reason>
             <div className="flex flex-wrap justify-end gap-2">
                 <Button type="button" variant="ghost" className="px-3.5" onClick={onClose}>

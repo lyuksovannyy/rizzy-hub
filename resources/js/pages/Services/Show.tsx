@@ -307,6 +307,7 @@ export default function ServiceShow({
                 texts={texts}
                 blank={blank}
                 ports={texts.dirty.compose || texts.dirty.env ? read.ports : []}
+                waits={read.waits}
                 onClose={() => setAskingDeploy(false)}
                 onDeploy={deploy}
                 onRefused={() => setTab('compose')}

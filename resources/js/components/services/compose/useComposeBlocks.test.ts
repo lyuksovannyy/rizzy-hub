@@ -83,6 +83,7 @@ function page(savedText: string, draft = savedText) {
             seenIn = at;
             return ports();
         },
+        waits: () => draw().waits,
         current: () => draw().current(),
         pause: async () => {
             await vi.advanceTimersByTimeAsync(500);
@@ -202,4 +203,28 @@ test('a draft is judged again each time somebody comes to look, also when nothin
     await pause();
     await pause();
     expect(postJson).toHaveBeenCalledTimes(3);
+});
+
+test('a question about a draft nobody read yet asks at once, and says while the hub has not answered', async () => {
+    const { look, ports, waits } = page('8085:80 ', '80:80 ');
+    look(null);
+    vi.mocked(postJson).mockRejectedValueOnce(new Error());
+    look('question');
+    expect(waits()).toBe('asked');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(postJson).toHaveBeenCalledOnce();
+    expect(waits()).toBe('unanswered');
+
+    // Who asks anew doesn't wait for the next try.
+    look(null);
+    look('question');
+    expect(waits()).toBe('asked');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ports()).toEqual([80]);
+    expect(waits()).toBeNull();
+
+    // What it said last stands until it says otherwise.
+    look(null);
+    expect(look('question')).toEqual([80]);
+    expect(waits()).toBeNull();
 });
