@@ -4,6 +4,7 @@
 use std::net::Ipv4Addr;
 
 use hub_ops::Stack;
+use hub_ops::database::Engine;
 use hub_ops::proxy::Protocol;
 
 use crate::models::Service;
@@ -29,6 +30,9 @@ pub struct Published {
     udp: bool,
     /// The only address it is published on, when the proxy doesn't reach the service there.
     elsewhere: Option<String>,
+    /// The part of the Compose file that publishes them, and whether it runs a database.
+    part: String,
+    is_database: bool,
 }
 
 impl Published {
@@ -61,6 +65,8 @@ impl Published {
             more,
             udp,
             elsewhere: address.filter(|address| !reaches(address)).map(str::to_owned),
+            part: String::new(),
+            is_database: false,
         })
     }
 
@@ -99,8 +105,14 @@ pub fn published_in(stack: &Stack, reached: Option<Ipv4Addr>) -> Vec<Published> 
     let mut published: Vec<_> = stack
         .services
         .iter()
-        .flat_map(|service| &service.ports)
-        .filter_map(|mapping| Published::parse(mapping, reached))
+        .flat_map(|service| service.ports.iter().map(move |mapping| (service, mapping)))
+        .filter_map(|(service, mapping)| {
+            Some(Published {
+                part: service.name.clone(),
+                is_database: Engine::detect(&service.image).is_some(),
+                ..Published::parse(mapping, reached)?
+            })
+        })
         .collect();
     published.sort_by_key(|entry| !entry.is_reached());
 
@@ -143,6 +155,39 @@ fn entry_for(published: &[Published], port: u16, protocol: Protocol) -> Option<(
         .find_map(|entry| Some((entry, entry.container_behind(port)?)))
 }
 
+/// Without the ports of databases, unless the proxy reaches nothing else by TCP: a dependency starts first,
+/// so its port comes first, and no database answers a browser.
+pub fn for_browsers(mut published: Vec<Published>) -> Vec<Published> {
+    if reached_by_tcp(&published).any(|entry| !entry.is_database) {
+        published.retain(|entry| !entry.is_database);
+    }
+
+    published
+}
+
+/// The part of the Compose file that has the TCP port `port` on the machine.
+pub fn part_at(published: &[Published], port: i64) -> Option<&str> {
+    let (entry, _) = entry_for(published, u16::try_from(port).ok()?, Protocol::Tcp)?;
+
+    Some(&entry.part)
+}
+
+/// Where a name goes whose port is gone: to the same port of the container, else to the first one, of
+/// `part` before any other.
+pub fn successor(published: &[Published], part: Option<&str>, container: Option<u16>) -> Option<(u16, u16)> {
+    let of_part: Vec<Published> = published
+        .iter()
+        .filter(|entry| Some(entry.part.as_str()) == part)
+        .cloned()
+        .collect();
+
+    [of_part.as_slice(), published].into_iter().find_map(|among| {
+        container
+            .and_then(|port| pair_to(among, port))
+            .or_else(|| first_web_port(among))
+    })
+}
+
 /// The first single TCP port, where a service most likely answers a browser, or else the first one of a
 /// range.
 pub fn first_web_port(published: &[Published]) -> Option<(u16, u16)> {
@@ -154,7 +199,7 @@ pub fn first_web_port(published: &[Published]) -> Option<(u16, u16)> {
 }
 
 /// The pair by which the proxy finds the container's port `container`.
-pub fn pair_to(published: &[Published], container: u16) -> Option<(u16, u16)> {
+fn pair_to(published: &[Published], container: u16) -> Option<(u16, u16)> {
     reached_by_tcp(published).find_map(|entry| {
         let offset = container
             .checked_sub(entry.container)

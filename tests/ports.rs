@@ -1883,6 +1883,53 @@ async fn the_hubs_own_name_goes_where_its_container_port_is_published(app: Appli
     Ok(())
 }
 
+/// Both of its ports are others at once, so only the part of the file is left to go by.
+#[laravel::test(app = wiki::hub)]
+async fn the_hubs_own_name_stays_with_its_part_of_the_file(app: Application) -> laravel::Result<()> {
+    let (server, _) = home("own-part").await?;
+    proxy_on(&server, None).await?;
+    let blog = installed(&app, "Blog", "8080:80").await?;
+    let deployed = async |services: &str| -> laravel::Result<(i64, Option<i64>)> {
+        blog.save_compose("part", services).await?;
+        let ended = blog.deploy().await?;
+        until(async || Ok(Deployment::find_or_fail(ended.id).await?.runner.is_none())).await?;
+        let ended = Deployment::find_or_fail(ended.id).await?;
+        assert_eq!(ended.status, "succeeded", "{ended:?}");
+        let own = ServiceDomain::query()
+            .filter(ServiceDomain::managed.eq(true))
+            .first_or_fail()
+            .await?;
+        Ok((own.port, own.container_port))
+    };
+    let part = |name: &str, image: &str, port: &str, more: &str| {
+        format!("  {name}:\n    image: {image}\n    ports: ['{port}']\n{more}")
+    };
+    let web = |port: &str, needs: &str| {
+        let needs = format!("    depends_on: [{needs}]\n");
+        part("web", "APP-web:latest", port, &needs)
+    };
+    let db = part("db", "docker.io/library/postgres:17", "5432:5432", "");
+    let admin = part("admin", "APP-admin:1", "9001:9001", "");
+
+    // A new name doesn't go to the database either, though that starts first.
+    assert_eq!(deployed(&(web("8080:80", "db") + &db)).await?, (8080, Some(80)));
+    assert_eq!(deployed(&(web("8081:3000", "db") + &db)).await?, (8081, Some(3000)));
+    let beside_both = web("8082:4000", "db, admin") + &db + &admin;
+    assert_eq!(deployed(&beside_both).await?, (8082, Some(4000)));
+
+    // One that an older hub led to the database comes back.
+    ServiceDomain::query()
+        .filter(ServiceDomain::managed.eq(true))
+        .update()
+        .port(5432)
+        .container_port(5432)
+        .await?;
+    assert_eq!(deployed(&(web("8082:4000", "db") + &db)).await?, (8082, Some(4000)));
+    assert_eq!(deployed(&db).await?, (5432, Some(5432)), "nothing else is left");
+
+    Ok(())
+}
+
 /// Its file reads the port from a database of its project, which is on another server and goes away.
 #[laravel::test(app = wiki::hub)]
 async fn a_service_holds_the_port_it_was_deployed_with_when_a_variable_goes(app: Application) -> laravel::Result<()> {

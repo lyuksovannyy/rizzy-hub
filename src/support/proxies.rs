@@ -2251,7 +2251,7 @@ pub async fn ensure_internal(hub: &Hub, service: &Service) -> laravel::Result<Op
     {
         return Ok(None);
     }
-    let published = port_pairs::published_by(service).await?.unwrap_or_default();
+    let published = port_pairs::for_browsers(port_pairs::published_by(service).await?.unwrap_or_default());
     let Some((port, container_port)) = port_pairs::first_web_port(&published) else {
         return Ok(None);
     };
@@ -2292,22 +2292,36 @@ pub async fn follow_ports(hub: &Hub, service: &Service, deployed: &Deployment) -
     let Some(domain) = managed.first().await? else {
         return Ok(None);
     };
-    let env = deployed.env.as_deref().map(String::as_str).unwrap_or_default();
     let links = databases::links(service).await?;
-    let Ok(stack) = links.stack_from(service, compose, parse_env(env)) else {
+    let reached = upstream(service).await?;
+    let published_by = |deployment: &Deployment, compose: &str| {
+        let env = deployment.env.as_deref().map(String::as_str).unwrap_or_default();
+        let stack = links.stack_from(service, compose, parse_env(env)).ok()?;
+        Some(port_pairs::published_in(&stack, reached))
+    };
+    let Some(published) = published_by(deployed, compose) else {
         return Ok(None);
     };
-    let published = port_pairs::published_in(&stack, upstream(service).await?);
+    let published = port_pairs::for_browsers(published);
     if port_pairs::is_reached(&published, domain.port, Protocol::Http) {
         return Ok(None);
     }
     let hostname = domain.hostname.clone();
-    // Whatever starts first has the first port, and that may be the service's database.
-    let same = domain
-        .container_port
-        .and_then(|port| u16::try_from(port).ok())
-        .and_then(|port| port_pairs::pair_to(&published, port));
-    let Some((port, container_port)) = same.or_else(|| port_pairs::first_web_port(&published)) else {
+    // Whatever starts first has the first port, and the name may never have led there.
+    let before = Deployment::query()
+        .filter(Deployment::service_id.eq(service.id))
+        .filter(Deployment::action.eq("deploy"))
+        .filter(Deployment::status.eq("succeeded"))
+        .filter(Deployment::id.lt(deployed.id))
+        .order_by(Deployment::id.desc())
+        .first()
+        .await?;
+    let before = before.and_then(|before| published_by(&before, before.compose.as_deref()?));
+    let part = before
+        .as_deref()
+        .and_then(|published| port_pairs::part_at(published, domain.port));
+    let container = domain.container_port.and_then(|port| u16::try_from(port).ok());
+    let Some((port, container_port)) = port_pairs::successor(&published, part, container) else {
         let (port, service) = (domain.port, &service.name);
         return Ok(Some(format!(
             "! {hostname} still leads to port {port}, where {service} no longer answers: whoever gets that port \
