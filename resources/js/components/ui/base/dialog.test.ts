@@ -21,6 +21,7 @@ test.each(['input', 'keydown', 'pointerdown', 'click'])('a dialog grows downward
     const popup = {
         offsetHeight: 400,
         style: { marginBlock: '' },
+        contains: () => true,
         addEventListener: (act: string, heard: () => void) => listeners.set(act, heard),
         /** As the browser lays it out in a viewport with a padding of 16. */
         get offsetTop() {
@@ -29,6 +30,8 @@ test.each(['input', 'keydown', 'pointerdown', 'click'])('a dialog grows downward
         },
     };
     const viewport = { clientHeight: 900, querySelector: () => popup };
+    let isField = true;
+    vi.stubGlobal('document', { activeElement: { matches: () => isField } });
     holdTop(viewport as unknown as HTMLElement);
     const topAt = (height: number) => {
         popup.offsetHeight = height;
@@ -42,6 +45,10 @@ test.each(['input', 'keydown', 'pointerdown', 'click'])('a dialog grows downward
     listeners.get(act)!();
     expect(topAt(440)).toBe(250);
     expect(topAt(380)).toBe(250);
+    // Past the end of the window too, while a field has the focus.
+    expect(topAt(800)).toBe(250);
+    expect(topAt(700)).toBe(250);
+    isField = false;
     expect(topAt(800)).toBe(84);
     // Too high for the window wherever it stands.
     expect(topAt(1200)).toBe(84);

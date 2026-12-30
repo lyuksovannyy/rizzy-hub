@@ -16,11 +16,14 @@ const GAP = 16;
 /** What the reader does in a dialog. The code editor sends no `input`. */
 const acts = ['input', 'keydown', 'pointerdown', 'click'] as const;
 
+/** Where somebody types. The code editor's is a text box of its own. */
+const fields = 'input, textarea, select, [role="textbox"]';
+
 /**
  * Keeps the top of a dialog where it is once something was typed or pressed in it, so that a line under a
- * field doesn't move the field. Until then it is centred, however late its content comes. It goes up only as
- * far as its end would leave the window, not where it is too high for that anyway, and a window of another
- * height centres it again.
+ * field doesn't move the field. Until then it is centred, however late its content comes. It goes up only
+ * while no field has the focus, and then as far as its end would leave the window, not where it is too high
+ * for that anyway. A window of another height centres it again.
  */
 export function holdTop(viewport: HTMLElement | null) {
     const popup = viewport?.querySelector<HTMLElement>('[data-slot="dialog-content"]');
@@ -32,7 +35,8 @@ export function holdTop(viewport: HTMLElement | null) {
         const isSameWindow = room === viewport.clientHeight;
         room = viewport.clientHeight;
         const lowest = room - GAP - popup.offsetHeight;
-        const held = lowest < GAP ? top : Math.min(top, lowest);
+        const isTyping = popup.contains(document.activeElement) && document.activeElement?.matches(fields);
+        const held = isTyping || lowest < GAP ? top : Math.min(top, lowest);
         popup.style.marginBlock = isHeld && isSameWindow ? `${held - GAP}px auto` : '';
         // Where it is laid out, whatever scale it is drawn at while it opens.
         top = popup.offsetTop;
