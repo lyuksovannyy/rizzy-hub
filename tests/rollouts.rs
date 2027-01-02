@@ -2453,6 +2453,58 @@ async fn one_that_crashed_before_its_turn_is_not_said_to_run(app: Application) -
     Ok(())
 }
 
+/// The seconds in "db was down for 3 s at most", and whether they are a limit.
+fn down_time(log: &str, service: &str) -> (u64, bool) {
+    let said = format!("  {service} was down for ");
+    let line = log[place(log, &said)..].lines().next().unwrap_or_default();
+    let seconds = line[said.len()..].split(' ').next().and_then(|n| n.parse().ok());
+
+    (
+        seconds.unwrap_or_else(|| panic!("{line}")),
+        line.ends_with(" s at most"),
+    )
+}
+
+/// Another one can hold up the deploy for minutes, and then all of them go back.
+#[laravel::test(app = crate::hub)]
+async fn a_new_container_that_served_until_the_undo_is_no_down_time(app: Application) -> laravel::Result<()> {
+    let web = format!("{ALONE}    ports: ['8080:80']\n");
+    let both_checked = format!("{DB}{web}{CHECK}{VOLUMES}");
+    let web_first = format!("{web}{DB}{VOLUMES}");
+    // Whether each was away for all of the two hours, and whether that is the most it can have been.
+    for (compose, slow, sick, db, web) in [
+        // The new db is healthy at once, and web never.
+        (&both_checked, "web", "web", (false, true), (true, false)),
+        // The new db turns unhealthy meanwhile, nobody knows when, and web is healthy only at the end.
+        (&both_checked, "web", "db", (true, true), (true, true)),
+        // The new web has no check, and was watched before db had to stop.
+        (&web_first, "db", "db", (true, false), (false, true)),
+    ] {
+        let wiki = deployed(&app, compose).await?;
+        let images = BTreeMap::from(["db", "web"].map(|service| (service, wiki.image(service))));
+        wiki.put("slow", &images[slow]);
+        let deployment = deploys::start(&wiki.service().await?, Action::Deploy, wiki.hub()).await?;
+        wiki.until_said(deployment.id, &format!("▸ {slow}: waiting to be healthy"))
+            .await?;
+        app.travel(2.hours());
+        wiki.put("sick", &images[sick]);
+        wiki.take("slow");
+
+        let failed = wiki.ended(deployment.id).await?;
+
+        let log = log(&failed);
+        assert!(log.contains(&format!("✗ {sick} turned unhealthy.")), "{log}");
+        for (service, expected) in [("db", db), ("web", web)] {
+            let (seconds, is_limit) = down_time(log, service);
+            assert_eq!((seconds >= 7200, is_limit), expected, "{service}: {log}");
+            assert!(!(600..7200).contains(&seconds), "{service}: {log}");
+        }
+        wiki.removed().await?;
+    }
+
+    Ok(())
+}
+
 fn watchful() -> Application {
     wiki::configured().with_env("HUB_DEPLOY_WATCH_SECONDS", "1").create()
 }

@@ -112,9 +112,13 @@ pub struct Old {
     /// A job that an undo started again. However it ends, nobody starts it once more.
     #[serde(default)]
     pub rerun: bool,
-    /// When this deploy had stopped it, if it ran until then.
+    /// When this deploy had stopped it, if it ran until then. An undo moves it on by the time in which
+    /// the new one answered.
     #[serde(default)]
     pub stopped_at: Option<Timestamp>,
+    /// Since when the new container of its service may have answered in its place.
+    #[serde(default)]
+    pub answered_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -515,7 +519,7 @@ pub(crate) async fn roll_out(
         hold(deployment, &held).await?;
         let mut switched = Box::pin(rolling.switch(&mut held, &old, checked, turns, can_change_restart)).await?;
         let interruptions = std::mem::take(&mut switched.interruptions);
-        Box::pin(rolling.prove(&plan, &made, switched, &mut held.new)).await?;
+        Box::pin(rolling.prove(&plan, &made, switched, &mut held)).await?;
         for interruption in &interruptions {
             rolling.say(interruption);
         }
@@ -530,6 +534,7 @@ pub(crate) async fn roll_out(
     // Their service answers from now on, so an old one that comes back later wasn't missed since then.
     for old in &mut held.old {
         old.stopped_at = None;
+        old.answered_at = None;
     }
     let (placement, images) = rolling.outcome(&plan, &old, &made, &placed);
     // A cancel that came since that question still counts: both write to this row, one after the other.
@@ -656,6 +661,7 @@ impl From<&Existing> for Old {
             untouched: !container.has_to_stay(),
             rerun: false,
             stopped_at: None,
+            answered_at: None,
         }
     }
 }
@@ -1111,6 +1117,7 @@ impl Rolling<'_> {
             for step in &turn.waits {
                 self.step(step, Some((service, "started"))).await?;
                 switched.saw(step);
+                self.note_health(held, step).await?;
             }
             // Or only now, because what was waited for can be what another one needs to stay up.
             if (waits_for_health || !turn.hold.is_empty()) && switched.can_be_watched(&self.stack) {
@@ -1149,6 +1156,10 @@ impl Rolling<'_> {
             if let Some(stopped) = stopped.get(&own) {
                 switched.interruptions.push(stopped.told(service, waits_for_health));
             }
+            // One without a check answers from its start, as far as anybody can tell.
+            if waits_for_health || !switched.started.checked.contains(service) {
+                self.note_an_answer(held, service).await?;
+            }
             let has_replaced = old_one_runs || turn.aside.iter().any(|old| old.up);
             switched.started(&self.stack, &turn, waits_for_health, has_replaced);
         }
@@ -1180,6 +1191,27 @@ impl Rolling<'_> {
         old.stopped_at = Some(laravel::now().timestamp());
 
         Ok(hold(self.deployment, held).await?)
+    }
+
+    /// Notes since when the new container of a service answers in the place of the old one, for an undo
+    /// that comes much later.
+    async fn note_an_answer(&self, held: &mut Held, service: &str) -> Result<(), Failure> {
+        let name = self.stack.container_name(service);
+        let is_away = |old: &&mut Old| old.name == name && old.stopped_at.is_some() && old.answered_at.is_none();
+        let Some(old) = held.old.iter_mut().find(is_away) else {
+            return Ok(());
+        };
+        old.answered_at = Some(laravel::now().timestamp());
+
+        Ok(hold(self.deployment, held).await?)
+    }
+
+    /// `note_an_answer` for the service that `step` waited for until it was healthy.
+    async fn note_health(&self, held: &mut Held, step: &Step) -> Result<(), Failure> {
+        match &step.wait {
+            Some(wait) if wait.until == Until::Healthy => self.note_an_answer(held, &wait.service).await,
+            _ => Ok(()),
+        }
     }
 
     /// Whether other containers ask for these by name.
@@ -1214,13 +1246,13 @@ impl Rolling<'_> {
         }
     }
 
-    /// The last look at every new container before the old ones go. `new` are those of the row.
+    /// The last look at every new container before the old ones go.
     async fn prove(
         &mut self,
         plan: &Rollout,
         made: &[Existing],
         mut switched: Switched,
-        new: &mut [New],
+        held: &mut Held,
     ) -> Result<(), Failure> {
         for step in plan.last_waits(&self.stack, made, &switched.unproven) {
             let service = step.wait.as_ref().map(|wait| wait.service.clone()).unwrap_or_default();
@@ -1229,6 +1261,7 @@ impl Rolling<'_> {
                 return Err(failure);
             }
             switched.saw(&step);
+            self.note_health(held, &step).await?;
         }
         let watched = switched.started.watched(&self.stack);
         let unsure = watched
@@ -1241,7 +1274,7 @@ impl Rolling<'_> {
             1 => self.say("  Without a health check the hub can only tell that it started, not that it works."),
             _ => self.say("  Without a health check the hub can only tell that they started, not that they work."),
         }
-        self.note_restarts(new, &switched.restarts).await;
+        self.note_restarts(&mut held.new, &switched.restarts).await;
 
         // The first answers can be minutes old by now. All in one go: each look may be too short for
         // anybody to ask whether the deploy is still wanted.
@@ -1586,6 +1619,7 @@ async fn put_back(
         .collect();
     // The last to start is the first to go.
     trials.sort_by_key(|name| std::cmp::Reverse(held.new.iter().position(|new| new.name == *name)));
+    leave_out_what_served(containers, service, deployment, held).await?;
     let mut troubles = Vec::new();
     let mut leftovers = Vec::new();
     let mut still_run = Vec::new();
@@ -1740,6 +1774,45 @@ async fn put_back(
             .map(|old| without_stack(service, &old.name).to_owned())
             .collect(),
     })
+}
+
+/// Takes the time in which a new container answered out of the time its old one was away, right before
+/// the new ones go. One that is no good by now may have stopped answering at any moment since.
+async fn leave_out_what_served(
+    containers: &Containers,
+    service: &Service,
+    deployment: &Deployment,
+    held: &mut Held,
+) -> Result<(), Stuck> {
+    if held.old.iter().all(|old| old.stopped_at.is_none()) {
+        return Ok(());
+    }
+    let ids: Vec<String> = held.new.iter().map(|new| new.id.clone()).collect();
+    // Without an answer all of it counts, which the log calls a limit.
+    let made = machines::answer(containers.standing(&ids)).await.unwrap_or_default();
+    let serves = |name: &str| {
+        let new = held
+            .new
+            .iter()
+            .find(|new| format!("{}-{}", service.app_name, new.service) == name);
+        new.is_some_and(|new| made.iter().any(|now| now.id == new.id && new.is_good(now)))
+    };
+    let now = laravel::now().timestamp();
+    let mut has_news = false;
+    for old in &mut held.old {
+        if let Some(stopped) = old.stopped_at.filter(|_| serves(&old.name)) {
+            let away = old.answered_at.unwrap_or(now).duration_since(stopped);
+            // The same difference again, should this be tried once more.
+            old.stopped_at = Some(now - away);
+            old.answered_at = Some(now);
+            has_news = true;
+        }
+    }
+    if has_news {
+        hold(deployment, held).await.map_err(|_| Stuck::Lost)?;
+    }
+
+    Ok(())
 }
 
 /// The changed services whose old container doesn't run, though nobody stopped it.
@@ -1946,7 +2019,8 @@ async fn bring_back(
                 && let Some(since) = old.stopped_at
             {
                 let down = laravel::now().timestamp().duration_since(since).as_secs_f64().ceil();
-                log.push_str(&format!("  {label} was down for {:.0} s\n", down.max(1.0)));
+                let limit = if old.answered_at.is_some() { " at most" } else { "" };
+                log.push_str(&format!("  {label} was down for {:.0} s{limit}\n", down.max(1.0)));
             }
             continue;
         };
