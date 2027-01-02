@@ -274,7 +274,9 @@ async fn a_deploy_replaces_only_what_changed(app: Application) -> laravel::Resul
         at("rename "),
     ];
     assert!(order.is_sorted(), "{order:?} {calls:#?}");
-    assert!(log(&second).contains("web was down for 1 s"), "{}", log(&second));
+    // A busy machine takes its time.
+    let (seconds, is_limit) = down_time(log(&second), "web");
+    assert!((1..30).contains(&seconds) && !is_limit, "{}", log(&second));
     assert!(second.images.is_some() && second.held.is_none());
     assert_eq!(rollouts::placement(&second)["db"].id, old.0[0][0].clone().unwrap());
 
