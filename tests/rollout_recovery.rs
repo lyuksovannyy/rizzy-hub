@@ -1460,6 +1460,97 @@ async fn one_that_fell_stays_while_nothing_can_serve_in_its_place(app: Applicati
     Ok(())
 }
 
+/// An unwell container is more than one that nobody could use before.
+#[laravel::test(app = crate::hub)]
+async fn one_that_fell_stays_where_the_old_one_did_not_run(app: Application) -> laravel::Result<()> {
+    let with_port = format!("{CHECKED}    ports: ['8080:80']\n");
+    for (compose, before) in [
+        (with_port.as_str(), "stopped"),
+        (with_port.as_str(), "exited"),
+        (CHECKED, "stopped"),
+        (CHECKED, "exited"),
+    ] {
+        for how in ["paused", "unhealthy"] {
+            let wiki = Wiki::new(&app).await?;
+            let old = wiki.image("web");
+            wiki.save_compose("one", compose).await?;
+            assert_eq!(wiki.deploy().await?.status, "succeeded");
+            std::fs::write(wiki.path("web").join("state"), format!("{before}\n"))?;
+            wiki.put("crashes", &old);
+            let web = wiki.image("web");
+            let cut = cut_off(&wiki, None, "rm --force --volumes APP-web", Command::NeverHappens).await?;
+            assert_eq!(phase(&cut), Phase::Commit);
+            match how {
+                "paused" => std::fs::write(wiki.path("next.web").join("state"), "paused\n")?,
+                _ => wiki.put("sick", &web),
+            }
+
+            let ended = tended(&app, &wiki, cut.id).await?;
+
+            let what = format!("{before} {how}: {}", log(&ended));
+            assert_eq!(ended.status, "failed", "{what}");
+            assert!(log(&ended).trim_end().ends_with("Deploy it again."), "{what}");
+            assert!(!log(&ended).contains("runs again"), "{what}");
+            assert_eq!(wiki.containers(), ["web"], "{what}");
+            assert_eq!(wiki.about("web", "image"), Some(web), "{what}");
+            wiki.removed().await?;
+        }
+    }
+
+    // A job that was through is as good as it was.
+    let wiki = Wiki::new(&app).await?;
+    wiki.image("web");
+    wiki.save_compose("one", "  web:\n    image: APP-web:latest\n    restart: 'no'\n")
+        .await?;
+    assert_eq!(wiki.deploy().await?.status, "succeeded");
+    std::fs::write(wiki.path("web").join("state"), "stopped\n")?;
+    let old = wiki.about("web", "id");
+    wiki.image("web");
+    let cut = cut_off(&wiki, None, "rm --force --volumes APP-web", Command::NeverHappens).await?;
+    std::fs::write(wiki.path("next.web").join("state"), "exited\n")?;
+    let ended = tended(&app, &wiki, cut.id).await?;
+    assert_eq!(wiki.about("web", "id"), old, "{}", log(&ended));
+
+    Ok(())
+}
+
+/// The old api needs both volumes' new writers away but one, and that one keeps the old web down.
+#[laravel::test(app = crate::hub)]
+async fn a_service_that_a_commit_leaves_without_a_container_is_named(app: Application) -> laravel::Result<()> {
+    let of = |service: &str, volumes: &str| {
+        format!("  {service}:\n    image: APP-{service}:1\n    healthcheck: {{test: x}}\n    volumes: [{volumes}]\n")
+    };
+    let compose = format!(
+        "{}{}{}volumes: {{one: {{}}, two: {{}}}}\n",
+        of("api", "'two:/two'"),
+        of("web", "'one:/one', 'two:/two'"),
+        of("worker", "'one:/one'")
+    );
+    let wiki = Wiki::new(&app).await?;
+    wiki.save_compose("one", &compose).await?;
+    assert_eq!(wiki.deploy().await?.status, "succeeded");
+    let old = wiki.about("api", "id");
+    let (api, web, worker) = (wiki.image("api"), wiki.image("web"), wiki.image("worker"));
+    let cut = cut_off(&wiki, None, "rm --force --volumes APP-api", Command::NeverHappens).await?;
+    assert_eq!(phase(&cut), Phase::Commit);
+    wiki.put("sick", &format!("{api}\n{web}"));
+
+    let ended = tended(&app, &wiki, cut.id).await?;
+
+    assert_eq!(ended.status, "failed");
+    assert!(
+        log(&ended)
+            .trim_end()
+            .ends_with("The old api runs again. Nothing of web runs. Deploy it again."),
+        "{}",
+        log(&ended)
+    );
+    assert!(wiki.runs("api").is_some() && wiki.about("api", "id") == old);
+    assert_eq!((wiki.runs("web"), wiki.runs("worker")), (None, Some(worker)));
+
+    Ok(())
+}
+
 /// The new one served until it fell, however long that was.
 #[laravel::test(app = crate::hub)]
 async fn an_old_container_that_stands_in_after_a_commit_claims_no_down_time(app: Application) -> laravel::Result<()> {

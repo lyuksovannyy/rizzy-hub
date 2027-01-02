@@ -13,7 +13,7 @@ use hub_ops::compose::{Step, is_image_id};
 use hub_ops::containers::Action as ContainerAction;
 use hub_ops::rollout::{self, Existing, Known, MountKind, NEXT, Placed, Placement, Rollout, Turn, is_on_trial};
 use hub_ops::standstill::Standstill;
-use hub_ops::steady::{Returned, Started};
+use hub_ops::steady::{Fallen, Returned, Started};
 use hub_ops::{Container, Containers, OpsError, Stack, StackService, Until, Wait};
 use laravel::db::Json;
 use laravel::model::update;
@@ -1487,6 +1487,7 @@ pub async fn undo(hub: &Hub, deployment: &mut Deployment, mut log: String) -> la
         troubles,
         leftovers,
         down_already,
+        crashing,
     } = match Box::pin(put_back(hub, &containers, &service, deployment, &mut held, &mut log)).await {
         Ok(back) => back,
         Err(stuck) => return let_go(deployment, held, &service, log, stuck).await,
@@ -1501,15 +1502,16 @@ pub async fn undo(hub: &Hub, deployment: &mut Deployment, mut log: String) -> la
             down_already.join(" and the old ")
         )
     });
+    let is_in_part = down.is_some() || !crashing.is_empty();
     let mut left = match (troubles.is_empty(), runs) {
         (false, true) => format!("The version before it runs again, but {}", troubles.join(" ")),
         (false, false) => format!("The version before it is not back: {}", troubles.join(" ")),
         (true, true) if is_untouched => STILL_RUNS.to_owned(),
-        (true, true) if down.is_some() && again.is_empty() => String::new(),
-        (true, true) if down.is_some() => format!("The old {} runs again.", again.join(" and the old ")),
+        (true, true) if is_in_part && again.is_empty() => String::new(),
+        (true, true) if is_in_part => format!("The old {} runs again.", again.join(" and the old ")),
         (true, true) if held.old.is_empty() => NEVER_STOPPED.to_owned(),
         (true, true) => BACK_AGAIN.to_owned(),
-        (true, false) if is_new => String::new(),
+        (true, false) if is_new || !crashing.is_empty() => String::new(),
         (true, false) if is_untouched => UNTOUCHED.to_owned(),
         (true, false) if held.old.iter().any(|old| old.paused) => {
             "The version before it is in place again and paused, as it was.".to_owned()
@@ -1518,6 +1520,9 @@ pub async fn undo(hub: &Hub, deployment: &mut Deployment, mut log: String) -> la
     };
     if let Some(down) = down {
         left = format!("{left} {down}").trim_start().to_owned();
+    }
+    if !crashing.is_empty() {
+        left = format!("{left} {}", as_before(&crashing)).trim_start().to_owned();
     }
     if !leftovers.is_empty() {
         let names = leftovers.join(", ");
@@ -1531,7 +1536,7 @@ pub async fn undo(hub: &Hub, deployment: &mut Deployment, mut log: String) -> la
         true => End::Cancelled(deploys::sentences(&reason, &left)),
         false => End::Failed {
             reason,
-            still_runs: runs && troubles.is_empty() && down_already.is_empty(),
+            still_runs: runs && troubles.is_empty() && !is_in_part,
             left,
         },
     };
@@ -1560,6 +1565,8 @@ struct Back {
     leftovers: Vec<String>,
     /// Services whose old container doesn't run, though the deploy never stopped it.
     down_already: Vec<String>,
+    /// Services whose old container crashed all the time before the deploy, and does again.
+    crashing: Vec<String>,
 }
 
 async fn put_back(
@@ -1701,12 +1708,16 @@ async fn put_back(
         down.insert(id);
         troubles.push(trouble);
     }
-    let ran = |old: &Old| old.running && !old.paused && !finished.contains(&old.id);
+    let crashing = Box::pin(still_crashing(hub, containers, service, deployment, &back)).await?;
+    let crashes = |name: &str| crashing.iter().any(|old| old.name == name);
+    let ran = |old: &Old| old.running && !old.paused && !finished.contains(&old.id) && !crashes(&old.name);
     let runs = match held.old.iter().any(ran) {
         true => held.old.iter().any(|old| ran(old) && !down.contains(&old.id)),
         false => {
             let listed = look().await.map_err(Stuck::Machine)?;
-            let is_one = |container: &Container| container.is_running() && !is_on_trial(&container.name);
+            let is_one = |container: &Container| {
+                container.is_running() && !is_on_trial(&container.name) && !crashes(&container.name)
+            };
             listed.iter().any(is_one)
         }
     };
@@ -1724,6 +1735,10 @@ async fn put_back(
         troubles,
         leftovers,
         down_already,
+        crashing: crashing
+            .iter()
+            .map(|old| without_stack(service, &old.name).to_owned())
+            .collect(),
     })
 }
 
@@ -1741,7 +1756,7 @@ async fn down_already(
     .map_err(Stuck::Refused)?;
     let is_down = |new: &&New| {
         let name = format!("{}-{}", service.app_name, new.service);
-        // One that ran is back, or is told of as a trouble.
+        // One that ran, or that its engine started over and over, was started and watched again.
         if held.old.iter().any(|old| old.name == name && old.running) {
             return false;
         }
@@ -1770,9 +1785,59 @@ async fn fallen_again(
     deployment: &Deployment,
     back: &[Old],
 ) -> Result<Vec<(String, String)>, Stuck> {
+    let ran: Vec<&Old> = back.iter().filter(|old| old.up).collect();
+    let fallen = watch_again(hub, containers, service, deployment, &ran).await?;
+
+    Ok(fallen
+        .into_iter()
+        .map(|(old, fallen)| {
+            let trouble = format!(
+                "{} was started again and doesn't stay up: it {}.",
+                fallen.service, fallen.reason
+            );
+            (old.id.clone(), trouble)
+        })
+        .collect())
+}
+
+/// Those of the old containers that only ran between two crashes before, and still do. That is no
+/// trouble of this deploy, and no version that runs either.
+async fn still_crashing<'a>(
+    hub: &Hub,
+    containers: &Containers,
+    service: &Service,
+    deployment: &Deployment,
+    back: &'a [Old],
+) -> Result<Vec<&'a Old>, Stuck> {
+    let crashed: Vec<&Old> = back
+        .iter()
+        .filter(|old| old.running && !old.up && !old.paused)
+        .collect();
+    let fallen = watch_again(hub, containers, service, deployment, &crashed).await?;
+
+    Ok(fallen.into_iter().map(|(old, _)| old).collect())
+}
+
+/// What to say of the services in `still_crashing`.
+fn as_before(crashing: &[String]) -> String {
+    let verb = if crashing.len() == 1 { "doesn't" } else { "don't" };
+
+    format!(
+        "The old {} {verb} stay up, and didn't before this deploy.",
+        crashing.join(" and the old ")
+    )
+}
+
+/// Watches old containers that were started again, and answers with those that don't stay up.
+async fn watch_again<'a>(
+    hub: &Hub,
+    containers: &Containers,
+    service: &Service,
+    deployment: &Deployment,
+    back: &[&'a Old],
+) -> Result<Vec<(&'a Old, Fallen)>, Stuck> {
     let returned: Vec<Returned> = back
         .iter()
-        .filter(|old| old.up)
         .map(|old| Returned {
             service: without_stack(service, &old.name).to_owned(),
             container: old.name.clone(),
@@ -1790,12 +1855,8 @@ async fn fallen_again(
     Ok(fallen
         .into_iter()
         .filter_map(|fallen| {
-            let old = back.iter().find(|old| old.name == fallen.container)?;
-            let trouble = format!(
-                "{} was started again and doesn't stay up: it {}.",
-                fallen.service, fallen.reason
-            );
-            Some((old.id.clone(), trouble))
+            let old = *back.iter().find(|old| old.name == fallen.container)?;
+            Some((old, fallen))
         })
         .collect())
 }
@@ -2026,9 +2087,9 @@ async fn look_again(
     Ok(lost)
 }
 
-/// Removes the new containers that `fell` after their proof, each only if an old one can serve again
-/// then. Without that it stays as it is: a service with an unwell container has more than one with
-/// none. Answers with the services of those it removed.
+/// Removes the new containers that `fell` after their proof, each only if an old one that served before
+/// can serve again then. Without that it stays as it is: a service with an unwell container has more
+/// than one with none. Answers with the services of those it removed.
 async fn give_way(
     containers: &Containers,
     service: &Service,
@@ -2063,9 +2124,14 @@ async fn give_way(
         };
         let name = name_of(new);
         let can_serve_again = |old: &Existing| {
-            let is_old = held.old.iter().any(|held| held.id == old.id);
-            let was_before_it = old.name == name || is_old && old.is_in_the_way_of(now);
-            old.id != new.id && was_before_it && !is_replaced(old)
+            let before = held.old.iter().find(|held| held.id == old.id);
+            let was_before_it = old.name == name || before.is_some() && old.is_in_the_way_of(now);
+            // One that was down or crashed by then would leave the service with nothing.
+            let did_serve = match before {
+                Some(before) => before.up || before.paused || !before.stays && old.ended_well,
+                None => old.up || old.paused || is_done(old),
+            };
+            old.id != new.id && was_before_it && did_serve && !is_replaced(old)
         };
         if !standing.iter().any(can_serve_again) {
             continue;
@@ -2297,6 +2363,8 @@ async fn stand_in(
     .map_err(Stuck::Refused)?;
     let mut back = Vec::new();
     let mut troubles = Vec::new();
+    // Old containers that something is said of already.
+    let mut told: BTreeSet<String> = BTreeSet::new();
     for old in &held.old {
         let Some(now) = standing.iter().find(|container| container.id == old.id) else {
             continue;
@@ -2309,12 +2377,27 @@ async fn stand_in(
         if old.running && !returned.is_down {
             back.push(old.clone());
         }
+        if returned.is_down {
+            told.insert(old.name.clone());
+        }
         troubles.extend(returned.troubles);
     }
-    for (id, trouble) in Box::pin(fallen_again(hub, containers, service, deployment, &back)).await? {
-        back.retain(|old| old.id != id);
+    let fallen = Box::pin(fallen_again(hub, containers, service, deployment, &back)).await?;
+    let crashing = Box::pin(still_crashing(hub, containers, service, deployment, &back)).await?;
+    let mut gone_again: BTreeSet<String> = crashing.iter().map(|old| old.id.clone()).collect();
+    if !crashing.is_empty() {
+        let crashing: Vec<String> = crashing
+            .iter()
+            .map(|old| without_stack(service, &old.name).to_owned())
+            .collect();
+        troubles.push(as_before(&crashing));
+    }
+    for (id, trouble) in fallen {
+        gone_again.insert(id);
         troubles.push(trouble);
     }
+    told.extend(back.iter().map(|old| old.name.clone()));
+    back.retain(|old| !gone_again.contains(&old.id));
     // One that ran beside the new one never stopped.
     let never_stopped: Vec<&str> = missing
         .iter()
@@ -2326,6 +2409,24 @@ async fn stand_in(
                 .any(|container| container.name == name && container.up && held.old.iter().all(|old| old.name != name))
         })
         .collect();
+    // What came back for one of them can be in the way of another's old one.
+    let left_with_nothing: Vec<&str> = missing
+        .iter()
+        .map(String::as_str)
+        .filter(|missing| {
+            let name = format!("{}-{missing}", service.app_name);
+            let had_to_run = match held.old.iter().find(|old| old.name == name) {
+                Some(old) => old.stays,
+                None => standing
+                    .iter()
+                    .any(|old| old.name == name && !old.paused && old.has_to_stay()),
+            };
+            had_to_run && !told.contains(&name) && !never_stopped.contains(missing)
+        })
+        .collect();
+    if !left_with_nothing.is_empty() {
+        troubles.push(format!("Nothing of {} runs.", left_with_nothing.join(" and of ")));
+    }
     if !never_stopped.is_empty() {
         troubles.insert(
             0,

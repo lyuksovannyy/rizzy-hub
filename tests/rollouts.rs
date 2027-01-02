@@ -2404,6 +2404,55 @@ async fn one_that_was_down_before_its_turn_is_not_said_to_run(app: Application) 
     Ok(())
 }
 
+/// Its engine starts it over and over, so it has to stop for the new one like any other.
+#[laravel::test(app = crate::hub)]
+async fn one_that_crashed_before_its_turn_is_not_said_to_run(app: Application) -> laravel::Result<()> {
+    const CRASHES: &str = "The old web doesn't stay up, and didn't before this deploy.";
+    let web = format!("{ALONE}    ports: ['8080:80']\n");
+    for (compose, still_crashes, end) in [
+        (
+            format!("{DB}{web}{VOLUMES}"),
+            true,
+            format!("✗ db turned unhealthy. The old db runs again. {CRASHES}"),
+        ),
+        (
+            format!("{DB}{web}{VOLUMES}"),
+            false,
+            "✗ db turned unhealthy. The version before it runs again.".to_owned(),
+        ),
+        (
+            web,
+            true,
+            format!("✗ web doesn't stay up: it exited with code 2 and was started again 8 times. {CRASHES}"),
+        ),
+    ] {
+        let wiki = deployed(&app, &compose).await?;
+        std::fs::write(wiki.path("web").join("state"), "exited\n")?;
+        let (old, sick, new) = (wiki.about("web", "image").unwrap(), wiki.image("db"), wiki.image("web"));
+        wiki.put("sick", &sick);
+        if still_crashes {
+            wiki.put("crashes", &old);
+        }
+        if !compose.contains("db:") {
+            wiki.put("crashes", &format!("{old}\n{new}"));
+        }
+
+        let failed = wiki.deploy().await?;
+
+        assert_eq!(failed.status, "failed");
+        assert!(log(&failed).trim_end().ends_with(&end), "{}", log(&failed));
+        assert_eq!(wiki.about("web", "image"), Some(old));
+        assert_eq!(wiki.runs("web").is_none(), still_crashes);
+        assert_eq!(wiki.service().await?.status, "running", "it is no worse than before");
+        let told = told().await?;
+        assert_eq!(told.contains("still runs"), !still_crashes, "{told}");
+        Notification::query().delete().await?;
+        wiki.removed().await?;
+    }
+
+    Ok(())
+}
+
 fn watchful() -> Application {
     wiki::configured().with_env("HUB_DEPLOY_WATCH_SECONDS", "1").create()
 }
