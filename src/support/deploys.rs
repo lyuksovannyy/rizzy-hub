@@ -14,10 +14,11 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use hub_ops::archive;
 use hub_ops::compose::{self, Step};
 use hub_ops::{Containers, Stack};
+use laravel::cache;
 use laravel::db::{self, Builder, Json};
 use laravel::model::{create, update};
 use laravel::task;
-use laravel::time::Timestamp;
+use laravel::time::{Timestamp, ToSpan};
 
 use crate::config::hub::Hub;
 use crate::events::OperationKind;
@@ -60,16 +61,40 @@ pub(crate) static HANDOVER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_n
 
 /// How many containers of each service somebody starts by hand right now. No operation or backup begins
 /// on one meanwhile: it could start a container on the same data, or copy what the started one writes.
-/// Only the web server does this, and only what it claims itself waits for it.
+/// This process goes by the count, the scheduler by the mark that `mark_in_hand` leaves.
 static IN_HAND: Mutex<BTreeMap<u64, usize>> = Mutex::new(BTreeMap::new());
+
+/// How long the mark stays without a beat: its process died, or whoever asked for the start is gone.
+const IN_HAND_MINUTES: i64 = 2;
 
 fn in_hand() -> MutexGuard<'static, BTreeMap<u64, usize>> {
     IN_HAND.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Ask while holding `HANDOVER`, or the answer is out of date at once.
-pub(crate) fn is_in_hand(service_id: u64) -> bool {
-    in_hand().contains_key(&service_id)
+fn in_hand_key(service_id: u64) -> String {
+    format!("services:{service_id}:in-hand")
+}
+
+async fn mark_in_hand(service_id: u64) -> laravel::Result<()> {
+    cache::put(
+        &in_hand_key(service_id),
+        operations::process(),
+        IN_HAND_MINUTES.minutes(),
+    )
+    .await
+}
+
+/// Ask while holding `HANDOVER`, or the answer is out of date at once. Another process doesn't wait for
+/// that: whoever records an operation asks once more when its row is there, and `by_hand` looks for
+/// such a row once its mark is.
+pub(crate) async fn is_in_hand(service_id: u64) -> laravel::Result<bool> {
+    if in_hand().contains_key(&service_id) {
+        return Ok(true);
+    }
+    let marked_by: Option<String> = cache::get(&in_hand_key(service_id)).await?;
+
+    // Its own mark can outlast a request that was given up...
+    Ok(marked_by.is_some_and(|process| process != operations::process()))
 }
 
 /// Counts for a service in `IN_HAND` until dropped, also when whoever asked for it is gone.
@@ -104,14 +129,35 @@ pub(crate) async fn by_hand<T>(
         if busy(service).await? {
             return Ok(None);
         }
-        InHand::new(service.id)
+        let held = InHand::new(service.id);
+        mark_in_hand(service.id).await?;
+        if busy(service).await? {
+            let_go(held).await?;
+            return Ok(None);
+        }
+        held
     };
-    let done = work.await;
-    drop(held);
+    let done = operations::alive(None, BEAT, || mark_in_hand(service.id), work).await;
+    let handover = HANDOVER.lock().await;
+    if let Err(error) = let_go(held).await {
+        tracing::warn!(service = service.id, %error, "The scheduler leaves this service alone for two minutes more");
+    }
+    drop(handover);
     // A push may have come meanwhile.
     task::background(run_waiting(service.id, hub.clone()))?;
 
     Ok(Some(done))
+}
+
+/// Takes the mark away with the last start on the service. For whoever holds `HANDOVER`.
+async fn let_go(held: InHand) -> laravel::Result<()> {
+    let service_id = held.0;
+    drop(held);
+    if !in_hand().contains_key(&service_id) {
+        cache::forget(&in_hand_key(service_id)).await?;
+    }
+
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -567,13 +613,13 @@ async fn claim_for(
     };
     let _handover = HANDOVER.lock().await;
     recover().await?;
-    if is_in_hand(service.id) || in_the_way().exists().await? || backups::is_under_way(service.id).await? {
+    if is_in_hand(service.id).await? || in_the_way().exists().await? || backups::is_under_way(service.id).await? {
         return Ok(None);
     }
 
     let deployment = record(purpose, service, action, trigger, "queued").await?;
     let overtaken = in_the_way().filter(Deployment::id.lt(deployment.id)).exists().await?;
-    if overtaken || backups::is_under_way(service.id).await? {
+    if overtaken || is_in_hand(service.id).await? || backups::is_under_way(service.id).await? {
         deployment.delete().await?;
         return Ok(None);
     }
@@ -754,7 +800,10 @@ pub(crate) async fn run_waiting(service_id: u64, hub: Hub) -> laravel::Result<()
 /// that waited for a restore that failed ends here instead: the volumes may be half restored.
 /// When what it waited for was given up and something else runs by now, it goes on waiting.
 async fn hand_over(service_id: u64) -> laravel::Result<Option<u64>> {
-    while !is_in_hand(service_id) && !is_under_way(service_id).await? && !backups::is_under_way(service_id).await? {
+    while !is_in_hand(service_id).await?
+        && !is_under_way(service_id).await?
+        && !backups::is_under_way(service_id).await?
+    {
         let Some(mut deployment) = waiting(service_id).await? else {
             return Ok(None);
         };
@@ -785,11 +834,11 @@ async fn hand_over(service_id: u64) -> laravel::Result<Option<u64>> {
                 return Ok(None);
             }
         }
-        if !backups::is_under_way(service_id).await? {
+        if !is_in_hand(service_id).await? && !backups::is_under_way(service_id).await? {
             return Ok(Some(deployment.id));
         }
 
-        // The scheduler began a backup at the same moment, and that goes first...
+        // Another process began a backup or a start by hand at the same moment, and that goes first...
         deployment.refresh().await?;
         update!(owned(&deployment) { status: "waiting" }).await?;
     }

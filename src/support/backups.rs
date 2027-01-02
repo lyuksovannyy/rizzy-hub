@@ -349,7 +349,7 @@ async fn plan_copies(backup: &Backup) -> laravel::Result<()> {
 /// leaves contents that must not push out a good backup.
 pub async fn claim(service: &Service, trigger: &str) -> laravel::Result<Option<Backup>> {
     let _handover = deploys::HANDOVER.lock().await;
-    if deploys::is_in_hand(service.id) || busy(service).await? {
+    if deploys::is_in_hand(service.id).await? || busy(service).await? {
         return Ok(None);
     }
     if trigger == "schedule" {
@@ -369,7 +369,7 @@ pub async fn claim(service: &Service, trigger: &str) -> laravel::Result<Option<B
         .filter(Backup::id.lt(backup.id))
         .exists()
         .await?;
-    if overtaken {
+    if overtaken || deploys::is_in_hand(service.id).await? {
         backup.delete().await?;
         return Ok(None);
     }

@@ -10,6 +10,7 @@ use std::time::Duration;
 use app::config::hub::Hub;
 use app::models::{Backup, Database, DatabaseBackup, Deployment, Project, Server, Service, User};
 use app::support::{backups, deploys};
+use laravel::cache;
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -503,6 +504,7 @@ async fn nothing_begins_while_somebody_starts_a_container_by_hand(app: Applicati
             .assert_redirect_to("/containers");
         let stop = deploys::start_if_free(&service, deploys::Action::Stop, hub.clone()).await?;
         let backup = backups::claim(&service, "manual").await?;
+        assert!(cache::has(&in_hand(&service)).await?, "the scheduler can see it");
         std::fs::remove_file(BIN.join("slow-start"))?;
         assert!(asked("podman", "restart id-of-stack-other"));
         assert!(stop.is_none());
@@ -513,10 +515,47 @@ async fn nothing_begins_while_somebody_starts_a_container_by_hand(app: Applicati
     started?;
     looked?;
 
+    assert!(!cache::has(&in_hand(&service)).await?);
     let backup = backups::claim(&service, "manual").await?.expect("it is through");
     backup.delete().await?;
     let stop = deploys::start_if_free(&service, deploys::Action::Stop, hub).await?;
     assert!(stop.is_some());
+
+    Ok(())
+}
+
+fn in_hand(service: &Service) -> String {
+    format!("services:{}:in-hand", service.id)
+}
+
+/// Nightly updates and backups begin in the scheduler, another process than the one that starts it.
+#[laravel::test(app = app)]
+async fn nothing_begins_while_another_process_starts_a_container(app: Application) -> laravel::Result<()> {
+    let service = service().await?;
+    let hub = app.config().section::<Hub>().clone();
+    cache::put(&in_hand(&service), "web-server", 2.minutes()).await?;
+
+    let stop = deploys::start_if_free(&service, deploys::Action::Stop, hub.clone()).await?;
+    let backup = backups::claim(&service, "manual").await?;
+    let pushed = deploys::start_or_wait(&service, hub.clone()).await?;
+
+    assert!(stop.is_none() && backup.is_none());
+    assert_eq!(pushed.status, "waiting");
+    assert_eq!(
+        Deployment::query().count().await?,
+        1,
+        "nothing is left of what was refused"
+    );
+    assert_eq!(Backup::query().count().await?, 0);
+    pushed.delete().await?;
+
+    // The one that started it died.
+    app.travel(3.minutes());
+    assert!(
+        deploys::start_if_free(&service, deploys::Action::Stop, hub)
+            .await?
+            .is_some()
+    );
 
     Ok(())
 }

@@ -51,7 +51,7 @@ pub fn runner() -> String {
     format!("{}/{}", process(), laravel::str::random(16))
 }
 
-fn process() -> &'static str {
+pub(crate) fn process() -> &'static str {
     PROCESS.get_or_init(|| {
         let role = match foundation::host() {
             Some(host) if host.is_server() => WEB,
